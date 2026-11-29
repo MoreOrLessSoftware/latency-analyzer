@@ -205,6 +205,11 @@ class TracesTest(unittest.TestCase):
         self.assertIn("Moonlight&#39;s &ldquo;capture to present&rdquo; is the middle of that", html)
         self.assertIn("<dt>Inside Present</dt><dd>median 10.20 ms per frame, presenting every 10.31 ms at 100 Hz "
                       "(a frame limiter: see the notes)</dd>", html)
+        # Where the time goes, as one bar for each direction ending at its measured host present -> photon
+        self.assertIn("Host present &rarr; photon, by stage", html)
+        self.assertIn(">To white</text>", html)
+        self.assertIn(">To black</text>", html)
+        self.assertIn("Pacer hold → client present", html)
 
     def test_report_without_traces_names_no_client_or_folder(self):
         # Most hosts and clients write no traces: nothing about Moonlight, and only file names, as reports get shared
@@ -212,6 +217,8 @@ class TracesTest(unittest.TestCase):
         self.assertNotIn("Moonlight", html)
         self.assertNotIn("Pipeline", html)
         self.assertNotIn("Inside Present", html)
+        # Nothing to break the path down with, so no bars
+        self.assertNotIn("by stage", html)
         self.assertNotIn(str(Path(folder)), html)
         self.assertIn("Files: a.csv, b.csv, c.png</p>", html)
 

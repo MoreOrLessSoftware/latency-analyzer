@@ -120,6 +120,35 @@ class CompareTest(unittest.TestCase):
         self.assertTrue(any("20.7 ms is the stream's own part" in n for n in notes))
         self.assertTrue(any("the stream adds no measurable unevenness" in n for n in notes))
 
+    def test_network_on_its_own(self):
+        # Sunshine's send times on the client's clock: the header goes out 1.0 ms before the first packet arrives (at
+        # 2.9) and the last packet 1.0 ms before it arrives (at 8.6), so the network shows between the host's parts
+        network = FULL_STAGES + [stage("capture -> header sent", 1.2, "Sunshine"),
+                                 stage("network: header sent -> first packet", 1.0, "Sunshine + Moonlight"),
+                                 stage("network: last sent -> last packet", 1.0, "Sunshine + Moonlight")]
+        run = compare.load_run(make_folder(self.root, "stream", 40.5, 37.5, network))
+        segs = compare.segments(run, "black")
+        self.assertEqual([(n, p) for n, p, _ in segs][:6], [
+            ("Host present → capture", compare.HOST),
+            ("Capture → first data sent", compare.HOST),
+            ("Network: first data sent → first packet arrives", compare.NETWORK),
+            ("Rest of the frame encoded and sent", compare.HOST),
+            ("Network: last sent → last packet arrives", compare.NETWORK),
+            ("Last packet → decoder hands it over", compare.CLIENT)])
+        self.assertAlmostEqual(segs[2][2], 1.0)
+        self.assertAlmostEqual(segs[4][2], 1.0)
+        self.assertAlmostEqual(sum(v for _, _, v in segs), 40.5)
+        self.assertIn("Host: capture, encode, send", compare.bars([run]))
+        # A send time that doesn't fall between its neighbours (the frame all sent before its first packet arrived,
+        # or the header sent before the capture) is left out, and its time stays with the segment around it
+        late = [dict(s, median=6.0) if s["label"] == "network: last sent -> last packet" else
+                dict(s, median=3.0) if s["label"] == "network: header sent -> first packet" else s for s in network]
+        run = compare.load_run(make_folder(self.root, "late", 40.5, 37.5, late))
+        segs = compare.segments(run, "black")
+        self.assertEqual([n for n, _, _ in segs][1:3], ["Capture → first packet arrives", "First → last packet"])
+        self.assertNotIn(compare.NETWORK, [p for _, p, _ in segs])
+        self.assertAlmostEqual(sum(v for _, _, v in segs), 40.5)
+
     def test_writes_both_reports(self):
         local = make_folder(self.root, "local", 24.0, 21.5)
         stream = make_folder(self.root, "stream", 40.5, 37.5, FULL_STAGES)

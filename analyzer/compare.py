@@ -27,25 +27,15 @@ from pathlib import Path
 
 import numpy as np
 
+import phases
+from phases import (  # noqa: F401  (the stage names and phases, for the checks and the tests)
+    CAPTURE_TO_CLIENT_PRESENT, CAPTURE_TO_ENCODED, CAPTURE_TO_FIRST, CAPTURE_TO_LAST, CAPTURE_TO_SENT, CLIENT, DISPLAY,
+    FIRST_TO_CLIENT_PRESENT, FIRST_TO_LAST, HANDOVER_TO_GPU, HOST, HOST_TO_CAPTURE, LAST_TO_HANDOVER, NETWORK,
+    PHASE_NAMES, WHOLE)
+
 KINDS = ("local", "stream", "unknown")
 
-# The stream's milestones, in order, as stage labels from the analysis (see traces.py)
-HOST_TO_CAPTURE = "host present -> capture"
-CAPTURE_TO_ENCODED = "capture -> encoded"
-CAPTURE_TO_SENT = "capture -> sent"
-CAPTURE_TO_FIRST = "capture -> first packet"
-CAPTURE_TO_LAST = "capture -> last packet"
-FIRST_TO_LAST = "first packet -> last packet"
-LAST_TO_HANDOVER = "last packet -> decoder hands it over"
-HANDOVER_TO_GPU = "handed over -> GPU decode finished"
-FIRST_TO_CLIENT_PRESENT = "first packet -> client present"
-CAPTURE_TO_CLIENT_PRESENT = "capture -> client present (Moonlight's capture to present)"
 CLIENT_PRESENT_TO_DISPLAY = "client present -> display (DXGI)"
-
-# Phases of the path, for the bars: what colour each segment takes
-HOST, CLIENT, DISPLAY, WHOLE = "host", "client", "display", "whole"
-PHASE_NAMES = {HOST: "Host and network: capture, encode, send", CLIENT: "Client: receive, decode, pace",
-               DISPLAY: "Client display: present → photon", WHOLE: "Not broken down"}
 
 
 @dataclass
@@ -134,90 +124,18 @@ def load_run(folder, label=None, kind="auto"):
 
 
 def milestones(run):
-    """
-    The run's milestones as (name, ms after the host present), in order, each from the medians of its stages. Only
-    those that can be placed on the host present's timeline: everything after the capture needs Sunshine's log (for
-    the capture) and Moonlight's clock sync (for the client's times).
-    """
-    m = run.median
-    capture = m(HOST_TO_CAPTURE)
-    if capture is None:
-        return []
-    points = [("capture", capture)]
-    client_present = m(CAPTURE_TO_CLIENT_PRESENT)
-    if client_present is None:
-        return points
-    client_present += capture
-    first = client_present - m(FIRST_TO_CLIENT_PRESENT) if m(FIRST_TO_CLIENT_PRESENT) is not None else None
-    if first is None and m(CAPTURE_TO_FIRST) is not None:
-        first = capture + m(CAPTURE_TO_FIRST)
-    last = capture + m(CAPTURE_TO_LAST) if m(CAPTURE_TO_LAST) is not None else (
-        first + m(FIRST_TO_LAST) if first is not None and m(FIRST_TO_LAST) is not None else None)
-    handover = last + m(LAST_TO_HANDOVER) if last is not None and m(LAST_TO_HANDOVER) is not None else None
-    gpu = handover + m(HANDOVER_TO_GPU) if handover is not None and m(HANDOVER_TO_GPU) is not None else None
-    for name, value in (("first packet arrives", first), ("last packet arrives", last),
-                        ("decoder hands it over", handover), ("GPU decode and draw done", gpu)):
-        if value is not None:
-            points.append((name, value))
-    points.append(("client present", client_present))
-    return points
-
-
-SEGMENT_NAMES = {
-    ("host present", "capture"): ("Host present → capture", HOST),
-    ("capture", "first packet arrives"): ("Capture → first packet arrives", HOST),
-    ("first packet arrives", "last packet arrives"): ("First → last packet", HOST),
-    ("last packet arrives", "decoder hands it over"): ("Last packet → decoder hands it over", CLIENT),
-    ("decoder hands it over", "GPU decode and draw done"): ("Decoder → GPU decode and draw done", CLIENT),
-    ("GPU decode and draw done", "client present"): ("Pacer hold → client present", CLIENT),
-    ("client present", "photon"): ("Client present → photon", DISPLAY),
-}
+    """The run's milestones as (name, ms after the host present): see phases.milestones."""
+    return phases.milestones(run.median)
 
 
 def segments(run, direction):
-    """
-    The run's path for frames turning white or black, as (name, phase, ms) from the host present to the photon,
-    adding up to the measured host present -> photon median. A run not broken down is one segment.
-    """
-    total = run.median(f"frames_to_{direction}")
-    if total is None:
-        return []
-    if run.kind == "local":
-        return [("Present → photon on the client", DISPLAY, total)]
-    points = [("host present", 0.0)] + milestones(run)
-    if len(points) == 1:
-        return [("Host present → photon", WHOLE, total)]
-    points.append(("photon", total))
-    result = []
-    for (a, ta), (b, tb) in zip(points, points[1:]):
-        name, phase = SEGMENT_NAMES.get((a, b), (f"{a[0].upper()}{a[1:]} → {b}", WHOLE))
-        if (a, b) == ("capture", "client present"):
-            phase = HOST  # no client stages: Moonlight's capture to present, network and client together
-            name = "Capture → client present (Moonlight)"
-        elif b == "photon" and a == "capture":
-            name, phase = "Capture → photon (network, client and display)", WHOLE
-        result.append((name, phase, tb - ta))
-    return result
+    """The run's path for frames turning white or black, as (name, phase, ms): see phases.segments."""
+    return phases.segments(run.median, direction, run.kind == "local")
 
 
 def waterfall(run):
-    """
-    The run's path as (step, ms, ms after the host present) rows, when it is broken down: the steps both directions
-    share, then the last step for each direction. [] for a run that isn't broken down.
-    """
-    black, white = segments(run, "black"), segments(run, "white")
-    paths = [(d, s) for d, s in (("black", black), ("white", white)) if len(s) > 1]
-    if not paths:
-        return []
-    shared = paths[0][1][:-1]
-    rows, total = [], 0.0
-    for name, _, value in shared:
-        total += value
-        rows.append((name, value, total))
-    for direction, segs in paths:
-        name, _, value = segs[-1]
-        rows.append((f"{name}, to {direction}", value, total + value))
-    return rows
+    """The run's path as (step, ms, ms after the host present) rows: see phases.waterfall."""
+    return phases.waterfall(run.median, run.kind == "local")
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -542,15 +460,6 @@ def text_report(runs, findings, notes):
 
 
 COMPARE_STYLE = """
-svg .seg.host { fill: var(--series); }
-svg .seg.client { fill: var(--series-2); }
-svg .seg.display { fill: var(--series-3); }
-svg .seg.whole { fill: var(--muted); }
-svg .bar-label { fill: var(--text); font-size: 12px; }
-svg .seg-label { fill: #fff; font-size: 11px; }
-:root { --series-3: #1baf7a; }
-:root[data-theme="dark"] { --series-3: #199e70; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --series-3: #199e70; } }
 .check { padding: 6px 12px; margin: 6px 0; border-radius: 4px; border-left: 3px solid var(--border); background: var(--surface); }
 .check.warn { background: var(--warn-bg); border-left-color: var(--warn-border); }
 .check .tag { font-weight: 600; margin-right: 6px; }
@@ -561,56 +470,9 @@ ul.takeaways li { margin: 4px 0; }
 
 def bars(runs):
     """An SVG of one stacked bar per run and direction, from the host present to the photon, on one scale."""
-    rows = []
-    for r in runs:
-        for direction in ("black", "white"):
-            segs = segments(r, direction)
-            if segs:
-                rows.append((f"{r.label}, to {direction}", segs))
-    if not rows:
-        return ""
-    width, left, right, row_h, top, bottom = 760, 170, 20, 30, 8, 34
-    height = top + bottom + row_h * len(rows)
-    highest = max(sum(s[2] for s in segs) for _, segs in rows)
-    step = 5 if highest <= 60 else 10
-    top_value = step * (int(highest / step) + 1)
-    x_of = lambda v: left + v / top_value * (width - left - right)
-    parts = [f'<svg class="chart" viewBox="0 0 {width} {height}" role="img" aria-label="Host present to photon of each run, by stage">']
-    v = 0
-    while v <= top_value + 1e-9:
-        x = x_of(v)
-        parts.append(f'<line class="grid" x1="{x:.1f}" x2="{x:.1f}" y1="{top}" y2="{height - bottom}"/>')
-        parts.append(f'<text class="tick" x="{x:.1f}" y="{height - bottom + 16}" text-anchor="middle">{v:g}</text>')
-        v += step
-    parts.append(f'<text class="tick" x="{width - right}" y="{height - 4}" text-anchor="end">ms after the host present</text>')
-    for i, (label, segs) in enumerate(rows):
-        y = top + i * row_h + 5
-        h = row_h - 10
-        parts.append(f'<text class="bar-label" x="{left - 8}" y="{y + h / 2 + 4:.1f}" text-anchor="end">{html.escape(label)}</text>')
-        start = 0.0
-        for name, phase, value in segs:
-            x0, x1 = x_of(start), x_of(start + max(value, 0))
-            tip = f"{name}: {value:.2f} ms (from {start:.2f} to {start + value:.2f})"
-            # A 2 px surface gap between segments
-            w = max(x1 - x0 - 2, 0.5)
-            parts.append(f'<g class="hit" data-tip="{html.escape(tip)}"><rect class="seg {phase}" x="{x0:.1f}" y="{y:.1f}" '
-                         f'width="{w:.1f}" height="{h}" rx="2"/>')
-            if w > 34:
-                parts.append(f'<text class="seg-label" x="{x0 + w / 2:.1f}" y="{y + h / 2 + 4:.1f}" text-anchor="middle">{value:.1f}</text>')
-            parts.append("</g>")
-            start += max(value, 0)
-        parts.append(f'<text class="tick" x="{x_of(start) + 4:.1f}" y="{y + h / 2 + 4:.1f}">{start:.1f}</text>')
-    parts.append("</svg>")
-    used = []
-    for _, segs in rows:
-        for _, phase, _ in segs:
-            if phase not in used:
-                used.append(phase)
-    legend = " &nbsp; ".join(f'<svg width="12" height="12"><rect width="12" height="12" rx="2" class="seg {p}" '
-                             f'style="fill: var(--{ {HOST: "series", CLIENT: "series-2", DISPLAY: "series-3", WHOLE: "muted"}[p] })"/></svg> '
-                             f'{html.escape(PHASE_NAMES[p])}' for p in (HOST, CLIENT, DISPLAY, WHOLE) if p in used)
-    return "".join(parts) + f'<p class="legend">{legend}. Hover a segment for its stage. Medians of each stage, so a ' \
-                            'bar adds up to its run&#39;s measured host present &rarr; photon median.</p>'
+    return phases.bar_chart([(f"{r.label}, to {d}", segments(r, d)) for r in runs for d in ("black", "white")],
+                            note="Medians of each stage, so a bar adds up to its run&#39;s measured host present "
+                                 "&rarr; photon median.")
 
 
 def html_report(path, runs, findings, notes):
@@ -619,7 +481,7 @@ def html_report(path, runs, findings, notes):
     esc = html.escape
     arrow = lambda s: esc(s).replace("-&gt;", "&rarr;")
     out = [f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-           f'<title>Compare {esc(" vs ".join(r.label for r in runs))}</title><style>{STYLE}{COMPARE_STYLE}</style></head><body><main>']
+           f'<title>Compare {esc(" vs ".join(r.label for r in runs))}</title><style>{STYLE}{phases.STYLE}{COMPARE_STYLE}</style></head><body><main>']
     out.append(f'<h1>{esc(" vs ".join(r.label for r in runs))}</h1>')
     out.append('<p class="sub">' + " &middot; ".join(f'{esc(r.label)}: {esc(r.describe())}' for r in runs) + "</p>")
 

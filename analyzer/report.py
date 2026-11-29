@@ -9,6 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import phases
 from traces import CAPTURE_TO_CLIENT_PRESENT
 
 
@@ -273,7 +274,7 @@ def write_camera_report(path, info, flips, frames, pacing, notes, files):
     flip_latencies = [f["latency"] for f in flips]
     frame_latencies = [f["latency"] for f in frames]
     out = [f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-           f'<title>Latency {esc(Path(info["video"]).stem)}</title><style>{STYLE}</style></head><body><main>']
+           f'<title>Latency {esc(Path(info["video"]).stem)}</title><style>{STYLE}{phases.STYLE}</style></head><body><main>']
     out.append(f'<h1>{esc(Path(info["video"]).name)}</h1>')
     stream_text = f'{info["stream"][0]}x{info["stream"][1]}' + (f' at {stream_fps:g} fps' if stream_fps else "")
     noise = info.get("noise")
@@ -316,6 +317,15 @@ def write_camera_report(path, info, flips, frames, pacing, notes, files):
     if notes:
         out.append("<h2>Notes</h2>")
         out.extend(f'<div class="note">{esc(n)}</div>' for n in notes)
+
+    # Where the time goes, from the stages' medians, when the logs break it down: the same bars as the comparison's
+    by_direction = {"frames_to_white": [f["latency"] for f in frames if f.get("rising", True)],
+                    "frames_to_black": [f["latency"] for f in frames if not f.get("rising", True)]}
+    median = lambda key: (float(np.median(by_direction[key])) if by_direction[key] else None)         if key in by_direction else medians.get(key)
+    rows = [(f"To {d}", phases.segments(median, d)) for d in ("white", "black")]
+    if any(len(segs) > 1 for _, segs in rows):
+        out.append("<h2>Host present &rarr; photon, by stage</h2>")
+        out.append(f'<div class="card">{phases.bar_chart(rows, label_width=70)}</div>')
 
     if flips:
         presses = [{"input": i + 1, "latency": f["latency"], "rising": f["rising"]} for i, f in enumerate(flips)]

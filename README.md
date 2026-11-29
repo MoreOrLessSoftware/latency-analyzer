@@ -92,6 +92,7 @@ or view [the stream run's report](https://htmlpreview.github.io/?https://github.
 | `analyzer/traces.py` | Joins the results with Sunshine's frame log and Moonlight's pacing trace |
 | `analyzer/compare.py` | Compares analysed runs side by side (`latency-analyzer compare`) |
 | `analyzer/report.py` | The HTML report |
+| `analyzer/phases.py` | Where the time goes from host present to photon, and its bars, for the report and the comparison |
 | `analyzer/build_exe.ps1`, `analyzer/requirements.txt` | Bundle the analyzer into `latency-analyzer.exe` with PyInstaller |
 | `analyzer/time_server.py` | Stand-alone version of the app's clock sync server, for testing Latency Cam without the app |
 | `tests/` | Unit tests (C++ with GoogleTest, Python with unittest), including an end to end run on a synthetic recording with known latencies |
@@ -428,6 +429,12 @@ also shows **capture → client present** and **client present
 The client's clock is offset from the host's by an unknown amount, so no stage spans both except through Moonlight's
 clock sync or the camera. The spreads are also compared frame by frame: client present minus capture shows how steady
 the whole path was, and photon minus client present how closely the camera and Moonlight agree on each frame.
+
+With both logs, the report also shows **host present → photon, by stage**: one bar for frames turning white and one
+for black, from the stages' medians placed on the host present's timeline, ending at the measured host present →
+photon. The host's part (capture, encode, send), the network on its own, the client's (receive, decode, pace) and the
+client display's each take their own colour; the comparison report draws the same bars for each run. Sunshine sends
+while it is still encoding, so the network shows twice: before the first packet arrives and before the last.
 
 Either log works alone. With only Sunshine's, the client stages are missing. With only Moonlight's, its rows are
 matched to the test app's frames by lining up the frame-to-frame jitter of their timestamps; the host stages are
