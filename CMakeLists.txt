@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(ml-latency-analyzer
-        VERSION 0.2
+        VERSION 0.3
         DESCRIPTION "Camera based input to photon latency testing for game streaming"
         LANGUAGES CXX)
 
@@ -58,6 +58,7 @@ install(FILES
         analyzer/camera_timing.py
         analyzer/traces.py
         analyzer/compare.py
+        analyzer/phases.py
         analyzer/time_server.py
         README.md
         DESTINATION .)
