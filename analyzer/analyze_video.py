@@ -518,6 +518,10 @@ def main():
     parser.add_argument("--sunshine-frames", type=Path,
                         help="Sunshine's sunshine-frames-*.csv from the filmed run (default: any in the video's or "
                              "output folder), to break Latency Cam results down by stage")
+    parser.add_argument("--session-trace", type=Path,
+                        help="a Sunshine session trace folder from the filmed stream, with host-frames.csv and "
+                             "client-pacing.csv, instead of --sunshine-frames and --moonlight-trace (default: the one "
+                             "latency-test.exe noted in VIDEO.session-trace.json)")
     parser.add_argument("--moonlight-trace", type=Path,
                         help="Moonlight's Moonlight-pacing-*.csv from the filmed run (default: any in the video's or "
                              "output folder)")
@@ -631,8 +635,11 @@ def describe_run(folder):
             result = f"host present -> photon {frames['median']:.1f} ms" if frames else "analysed, no frames read"
         except (ValueError, KeyError, TypeError):
             result = "analysed"
-    logs = [label for label, pattern in (("Sunshine log", "sunshine-frames-*.csv"), ("Moonlight trace", "Moonlight-pacing-*.csv"))
+    logs = [label for label, pattern in (("Sunshine log", "sunshine-frames-*.csv"), ("Sunshine log", "host-frames.csv"),
+                                         ("Moonlight trace", "Moonlight-pacing-*.csv"), ("Moonlight trace", "client-pacing.csv"),
+                                         ("session trace", "*.session-trace.json"))
             if any(folder.glob(pattern))]
+    logs = list(dict.fromkeys(logs))
     if run_recording(folder) is None:
         logs.append("no video")
     return f"{folder.name}  {when}  {result}" + (f"  [{', '.join(logs)}]" if logs else "")

@@ -497,6 +497,13 @@ namespace latency_test {
       return false;
     }
 
+    // In a traced Sunshine session, a note with the recording points the analyzer at the session's frame log, now
+    // and whenever the recording is analysed again, such as once the session ends and the client's trace is there
+    if (!config_.session_trace_id.empty()) {
+      std::ofstream note(dir / (name + ".session-trace.json"), std::ios::binary | std::ios::trunc);
+      note << session_trace_note(config_.session_trace_id, config_.session_trace_dir);
+    }
+
     std::wstring command = launcher + L" " + quote(video.wstring()) +
                            std::format(L" --stream {}x{}", config_.width, config_.height) + L" --host-log " + quote(host_log.wstring()) +
                            L" --out " + quote(dir.wstring()) + L" --report";

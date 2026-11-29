@@ -1667,6 +1667,13 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
       config.width = app.width;
       config.height = app.height;
       config.fps = app.options.fps;
+      // Sunshine says which traced session started the test app, through the plugin's script
+      if (const auto *id = _wgetenv(L"SUNSHINE_SESSION_TRACE_ID"); id && *id) {
+        config.session_trace_id = to_utf8(id);
+        if (const auto *dir = _wgetenv(L"SUNSHINE_SESSION_TRACE_DIR")) {
+          config.session_trace_dir = to_utf8(dir);
+        }
+      }
       config.flush_logs = [&app]() {
         // The C runtime locks each stream, so this is safe while the render loop writes
         if (app.log) {

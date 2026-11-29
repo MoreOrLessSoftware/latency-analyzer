@@ -89,6 +89,19 @@ def presented_fps(host, timing, fit):
     return round(1 / interval, 1) if interval > 0 else None
 
 
+def session_trace_folder(video):
+    """
+    The Sunshine session trace folder latency-test.exe noted for a recording in VIDEO.session-trace.json, when it is
+    there and can be read, else None.
+    """
+    note = video.with_name(video.stem + ".session-trace.json")
+    try:
+        folder = Path(json.loads(note.read_text(encoding="utf-8"))["dir"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return folder if folder.is_dir() else None
+
+
 def run(args, timing_path):
     timing = load_camera_timing(timing_path)
     # The copy kept with an uploaded recording is from the filmed run; the test app's current log may not be
@@ -277,8 +290,11 @@ def run(args, timing_path):
                      + "). Drawing it takes the GPU time, so latencies may differ between the two parts.")
 
     # Sunshine's frame log and Moonlight's pacing trace, when they were saved with the recording
-    sunshine_paths, moonlight_paths = traces.find(dict.fromkeys([args.video.parent, out_dir]), args.sunshine_frames, args.moonlight_trace)
-    pipeline = traces.build(frame_rows, host.start_qpc * 1e6 / host.frequency, sunshine_paths, moonlight_paths)
+    # or a Sunshine session trace's: given, or the one latency-test.exe noted next to the recording
+    session = getattr(args, "session_trace", None) or session_trace_folder(args.video)
+    sunshine_paths, moonlight_paths = traces.find(dict.fromkeys([args.video.parent, out_dir]), args.sunshine_frames,
+                                                  args.moonlight_trace, session)
+    pipeline = traces.build(frame_rows, host.start_qpc * 1e6 / host.frequency, sunshine_paths, moonlight_paths, session)
     if pipeline:
         print()
         for line in traces.describe(pipeline):

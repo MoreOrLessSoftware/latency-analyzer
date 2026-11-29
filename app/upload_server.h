@@ -26,6 +26,8 @@ namespace latency_test {
     int width = 0;  ///< Pattern width in pixels, passed as --stream.
     int height = 0;  ///< Pattern height in pixels.
     double fps = 0;  ///< Frame rate passed as --stream-fps; 0 to leave it out.
+    std::string session_trace_id;  ///< The traced Sunshine session this runs in, from SUNSHINE_SESSION_TRACE_ID; empty when there's none.
+    std::string session_trace_dir;  ///< That session's folder, from SUNSHINE_SESSION_TRACE_DIR, in UTF-8.
     std::function<void()> flush_logs;  ///< Called before the analyzer starts, so it reads complete logs.
     std::function<void()> show_pattern;  ///< Called on the server's thread when Latency Cam asks for the test pattern.
   };

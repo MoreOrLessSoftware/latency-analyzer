@@ -71,6 +71,11 @@ TEST(HttpTest, EscapesJson) {
   EXPECT_EQ(latency_test::json_escape("a\"b\\c\nd\te\x01"), "a\\\"b\\\\c\\nd\\te\\u0001");
 }
 
+TEST(HttpTest, NotesTheSessionTrace) {
+  EXPECT_EQ(latency_test::session_trace_note("AB-12", "C:\\Program Files\\Sunshine\\config\\traces\\s"),
+            "{\"id\":\"AB-12\",\"dir\":\"C:\\\\Program Files\\\\Sunshine\\\\config\\\\traces\\\\s\"}\n");
+}
+
 TEST(HttpTest, ComparesIgnoringCase) {
   EXPECT_TRUE(latency_test::iequals("Content-Length", "content-length"));
   EXPECT_FALSE(latency_test::iequals("Content-Length", "Content-Lengths"));

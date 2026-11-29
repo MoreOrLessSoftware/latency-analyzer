@@ -6,12 +6,16 @@ Sunshine's frame log and Moonlight's pacing trace, joined frame by frame with wh
   microseconds), keyed by its stream timestamp rtp_us, with encode and send times in microseconds after capture.
 - Moonlight's Moonlight-pacing-*.csv logs each frame by the same stream timestamp (host_us), with when its packets
   arrived, when it was decoded and presented, on the client's own clock.
+- A Sunshine session trace folder holds the same two as host-frames.csv and client-pacing.csv (with
+  client-pacing-1.csv and on when Moonlight's renderer started again during the session), and session.json.
 
 So a test app frame is matched to the capture presented just after it, and that capture to Moonlight's row. The
 client's clock has an unknown offset from the host's, so client times are only compared with each other, and with
-the camera through their spread.
+the camera through their spread, or through Moonlight's clock sync: its capture_local_us is Sunshine's capture on the
+client's clock, so Sunshine's send times can be placed on it to time the network on its own.
 """
 import csv
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -38,14 +42,47 @@ CLIENT_STAGES = [
 # Sunshine stages, in microseconds after capture
 HOST_STAGES = [
     ("capture -> encoded", "encoded_us"),
+    ("capture -> header sent", "header_us"),
     ("capture -> sent", "sent_us"),
 ]
+# The network on its own: a Sunshine send time placed on the client's clock through Moonlight's clock sync, to the
+# Moonlight packet time. Label, Sunshine column (after capture), Moonlight column.
+NETWORK_STAGES = [
+    ("network: header sent -> first packet", "header_us", "first_packet_us"),
+    ("network: last sent -> last packet", "sent_us", "last_packet_us"),
+]
+
+# A Sunshine session trace's files
+SESSION_HOST_FRAMES = "host-frames.csv"
+SESSION_CLIENT_PACING = "client-pacing.csv"
+SESSION_MANIFEST = "session.json"
 
 
 def read_rows(path):
-    """A CSV's rows, skipping comment lines."""
-    with open(path, encoding="utf-8", errors="replace") as f:
-        return list(csv.DictReader(line for line in f if line.strip() and not line.startswith("#")))
+    """
+    A CSV's rows, skipping comment lines. A session trace's client-pacing.csv brings its later segments with it,
+    client-pacing-1.csv and on, while they're there.
+    """
+    path = Path(path)
+    paths = [path]
+    if path.name == SESSION_CLIENT_PACING:
+        segment = 1
+        while (path.with_name(f"client-pacing-{segment}.csv")).is_file():
+            paths.append(path.with_name(f"client-pacing-{segment}.csv"))
+            segment += 1
+    rows = []
+    for p in paths:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            rows += list(csv.DictReader(line for line in f if line.strip() and not line.startswith("#")))
+    return rows
+
+
+def session_id(folder):
+    """The ID of the Sunshine session trace in a folder, from its session.json, or None."""
+    try:
+        return json.loads((Path(folder) / SESSION_MANIFEST).read_text(encoding="utf-8")).get("id")
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def number(row, key):
@@ -82,11 +119,13 @@ class Pipeline:
     stages: list = field(default_factory=list)
     checks: dict = field(default_factory=dict)
     notes: list = field(default_factory=list)
+    session_trace: str = None  # The Sunshine session trace's ID, when the logs came from one
 
     def summary(self):
         return {
             "sunshine_frames": self.sunshine_file,
             "moonlight_trace": self.moonlight_file,
+            "session_trace": self.session_trace,
             "camera_frames": self.camera_frames,
             "joined": self.joined,
             "stages": [{k: (round(v, 3) if isinstance(v, float) else v) for k, v in s.stats().items()} for s in self.stages],
@@ -229,6 +268,19 @@ def analyse(joined, camera_frames, sunshine_file, moonlight_file):
               [(j["capture_us"] - j["app_present_us"]) / 1000 for j in with_capture])
         for label, column in HOST_STAGES:
             stage(label, "Sunshine", [None if number(j["capture"], column) is None else number(j["capture"], column) / 1000 for j in with_capture])
+
+    def network(j, host_column, client_column):
+        """A Sunshine send time to a Moonlight packet time, through the clock sync, in ms; None where unknown."""
+        capture_local = number(j["moonlight"], "capture_local_us")
+        sent = number(j["capture"], host_column)
+        arrived = number(j["moonlight"], client_column)
+        if not capture_local or sent is None or not arrived:
+            return None
+        return (arrived - (capture_local + sent)) / 1000
+
+    both = [j for j in with_capture if j["moonlight"] is not None]
+    for label, host_column, client_column in NETWORK_STAGES:
+        stage(label, "Sunshine + Moonlight", [network(j, host_column, client_column) for j in both])
     # Where the frame left the host and crossed the network: Moonlight's capture to present less its own part
     stage("capture -> first packet", "Moonlight",
           [None if capture_to_present(j) is None or first_packet_to_present(j) is None
@@ -292,26 +344,32 @@ def analyse(joined, camera_frames, sunshine_file, moonlight_file):
     return pipeline
 
 
-def find(folders, sunshine=None, moonlight=None):
+def find(folders, sunshine=None, moonlight=None, session=None):
     """
-    The Sunshine frame logs and Moonlight pacing traces to try: the given files, or every one in the folders.
-    Returns two lists of paths.
+    The Sunshine frame logs and Moonlight pacing traces to try: the given files, a Sunshine session trace folder's,
+    or every one in the folders (session trace files included). Returns two lists of paths.
     """
-    def collect(given, pattern):
+    def collect(given, from_session, patterns):
         if given:
             return [Path(given)]
+        if session is not None:
+            path = Path(session) / from_session
+            return [path] if path.is_file() else []
         found = []
         for folder in folders:
-            found += sorted(Path(folder).glob(pattern))
+            for pattern in patterns:
+                found += sorted(Path(folder).glob(pattern))
         return list(dict.fromkeys(found))
 
-    return collect(sunshine, "sunshine-frames-*.csv"), collect(moonlight, "Moonlight-pacing-*.csv")
+    return (collect(sunshine, SESSION_HOST_FRAMES, ["sunshine-frames-*.csv", SESSION_HOST_FRAMES]),
+            collect(moonlight, SESSION_CLIENT_PACING, ["Moonlight-pacing-*.csv", SESSION_CLIENT_PACING]))
 
 
-def build(frame_rows, start_us, sunshine_paths, moonlight_paths):
+def build(frame_rows, start_us, sunshine_paths, moonlight_paths, session=None):
     """
     Join the camera's frames with whichever of Sunshine's frame log and Moonlight's pacing trace there are, trying
-    every combination and keeping the one that follows the most frames; None when there are neither.
+    every combination and keeping the one that follows the most frames; None when there are neither. session is the
+    Sunshine session trace folder they came from, if any, whose ID the pipeline then carries.
     """
     if not sunshine_paths and not moonlight_paths:
         return None
@@ -324,7 +382,10 @@ def build(frame_rows, start_us, sunshine_paths, moonlight_paths):
             if best is None or len(joined) > len(best[0]):
                 best = (joined, s_path, m_path)
     joined, s_path, m_path = best
-    return analyse(joined, len(frame_rows), s_path.name if s_path else None, m_path.name if m_path else None)
+    pipeline = analyse(joined, len(frame_rows), s_path.name if s_path else None, m_path.name if m_path else None)
+    folder = session if session is not None else next((p.parent for p in (s_path, m_path) if p is not None and p.name in (SESSION_HOST_FRAMES, SESSION_CLIENT_PACING)), None)
+    pipeline.session_trace = session_id(folder) if folder is not None else None
+    return pipeline
 
 
 def sources(pipeline):

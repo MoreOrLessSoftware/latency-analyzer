@@ -215,6 +215,77 @@ class TracesTest(unittest.TestCase):
         self.assertNotIn(str(Path(folder)), html)
         self.assertIn("Files: a.csv, b.csv, c.png</p>", html)
 
+    def test_times_the_network_through_moonlights_clock_sync(self):
+        frames, sunshine, moonlight = make_run()
+        for s, m in zip(sunshine, moonlight):
+            s["header_us"] = "1000"
+            # Sunshine's capture on Moonlight's clock
+            m["capture_local_us"] = f"{float(s['present_us']) + CLIENT_OFFSET_US:.0f}"
+        pipeline = traces.analyse(traces.join(frames, START_US, sunshine, moonlight), len(frames), "s", "m")
+        stages = {s.label: s.stats() for s in pipeline.stages}
+        self.assertAlmostEqual(stages["capture -> header sent"]["median"], 1.0)
+        # Present at capture + 11 ms: the first packet came 9.54 ms before it, 1 ms after the header was sent
+        self.assertAlmostEqual(stages["network: header sent -> first packet"]["median"], 11.0 - 9.54 - 1.0, places=2)
+        self.assertAlmostEqual(stages["network: last sent -> last packet"]["median"], 11.0 - 6.41 - 4.12, places=2)
+        self.assertEqual(stages["network: last sent -> last packet"]["source"], "Sunshine + Moonlight")
+
+    def test_leaves_the_network_out_without_clock_sync(self):
+        frames, sunshine, moonlight = make_run()
+        for m in moonlight:
+            m["capture_local_us"] = "0"
+        pipeline = traces.analyse(traces.join(frames, START_US, sunshine, moonlight), len(frames), "s", "m")
+        self.assertFalse(any(s.label.startswith("network:") for s in pipeline.stages))
+
+    def test_reads_a_sunshine_session_trace(self):
+        frames, sunshine, moonlight = make_run()
+        with tempfile.TemporaryDirectory() as d:
+            session = Path(d) / "20261129-120000-client-abcd1234"
+            session.mkdir()
+            write_csv(session / "host-frames.csv", sunshine)
+            # Moonlight's renderer started again halfway: its trace is in two segments
+            write_csv(session / "client-pacing.csv", moonlight[:20], comment="# session trace ABCD\n")
+            write_csv(session / "client-pacing-1.csv", moonlight[20:])
+            (session / "session.json").write_text('{"id": "ABCD"}', encoding="utf-8")
+
+            self.assertEqual(len(traces.read_rows(session / "client-pacing.csv")), 40)
+            self.assertEqual(len(traces.read_rows(session / "client-pacing-1.csv")), 20)
+            sunshine_paths, moonlight_paths = traces.find([d], session=session)
+            self.assertEqual([p.name for p in sunshine_paths], ["host-frames.csv"])
+            self.assertEqual([p.name for p in moonlight_paths], ["client-pacing.csv"])
+            pipeline = traces.build(frames, START_US, sunshine_paths, moonlight_paths, session)
+            self.assertEqual(pipeline.joined, 40)
+            self.assertEqual(pipeline.summary()["session_trace"], "ABCD")
+
+            # Found in a folder the session's files were copied to, too
+            found = traces.find([session])
+            self.assertEqual([p.name for p in found[0]], ["host-frames.csv"])
+            self.assertEqual(traces.build(frames, START_US, *found).session_trace, "ABCD")
+
+            # A session folder without the client's part
+            (session / "client-pacing.csv").unlink()
+            self.assertEqual(traces.find([d], session=session)[1], [])
+        self.assertIsNone(traces.session_id(Path(d)))
+
+    def test_finds_the_session_latency_test_noted(self):
+        import camera_mode
+        with tempfile.TemporaryDirectory() as d:
+            video = Path(d) / "run.mp4"
+            self.assertIsNone(camera_mode.session_trace_folder(video))
+            note = Path(d) / "run.session-trace.json"
+            note.write_text('{"id": "ABCD", "dir": "%s"}' % Path(d).as_posix(), encoding="utf-8")
+            self.assertEqual(camera_mode.session_trace_folder(video), Path(d))
+            # A session folder this user can't see, or a note without one
+            note.write_text('{"id": "ABCD", "dir": "%s"}' % (Path(d) / "gone").as_posix(), encoding="utf-8")
+            self.assertIsNone(camera_mode.session_trace_folder(video))
+            note.write_text('not json', encoding="utf-8")
+            self.assertIsNone(camera_mode.session_trace_folder(video))
+
+    def test_logs_outside_a_session_carry_no_id(self):
+        frames, sunshine, moonlight = make_run()
+        with tempfile.TemporaryDirectory() as d:
+            write_csv(Path(d) / "sunshine-frames-1.csv", sunshine)
+            self.assertIsNone(traces.build(frames, START_US, *traces.find([d])).session_trace)
+
     def test_unknown_values_are_left_out(self):
         self.assertIsNone(traces.number({"x": "-1"}, "x"))
         self.assertIsNone(traces.number({"x": ""}, "x"))

@@ -403,7 +403,12 @@ need builds that do, writing:
   packet, decode and present times and, in the `capture_to_present_us` column, Moonlight's own capture to present
 
 Put either or both from the filmed run in the recording's folder (or pass `--sunshine-frames` and `--moonlight-trace`)
-and analyse it again. The report and summary get a **Pipeline** section with each stage's time:
+and analyse it again.
+
+Sunshine builds with session traces keep both for a stream in one folder: `host-frames.csv` and `client-pacing.csv`
+(with `client-pacing-1.csv` and on when Moonlight's renderer started again), which the analysis reads with
+`--session-trace FOLDER`, from a downloaded session zip too. When `latency-test.exe` runs in a traced stream, it notes
+the session next to each recording in `NAME.session-trace.json`, so analysing the recording again finds it on its own. The report and summary get a **Pipeline** section with each stage's time:
 
 | Stage | From |
 |---|---|
@@ -412,6 +417,7 @@ and analyse it again. The report and summary get a **Pipeline** section with eac
 | capture → first packet | Moonlight's capture to present less first packet → client present: the host sending the first of the frame, and the network |
 | first packet → last packet → decoder hands it over → GPU decode finished → client present | Moonlight, on the client's clock |
 | capture → client present (Moonlight's capture to present) | Moonlight, through its clock sync: the same figure as its statistics |
+| network: header sent → first packet, last sent → last packet | Sunshine's send times placed on the client's clock through Moonlight's clock sync (its `capture_local_us`), up to Moonlight's packet times: the network on its own |
 | client present → photon | the camera's capture → photon less Moonlight's capture to present: the client display's own part |
 | capture → photon, host present → photon | the camera (and Sunshine) |
 

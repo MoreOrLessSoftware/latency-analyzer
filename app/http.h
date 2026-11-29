@@ -260,4 +260,15 @@ namespace latency_test {
     }
     return out;
   }
+  /**
+   * @brief The note kept with a recording made during a traced Sunshine session, so the analyzer finds the session.
+   *
+   * @param id The session trace's ID, from SUNSHINE_SESSION_TRACE_ID.
+   * @param dir The session trace's folder, from SUNSHINE_SESSION_TRACE_DIR, in UTF-8.
+   * @return A JSON object with `id` and `dir`.
+   */
+  inline std::string session_trace_note(std::string_view id, std::string_view dir) {
+    return "{\"id\":\"" + json_escape(id) + "\",\"dir\":\"" + json_escape(dir) + "\"}\n";
+  }
+
 }  // namespace latency_test
