@@ -315,7 +315,15 @@ def present_wait(frames, header):
         return PresentWait(wait, interval, refresh, "vsync",
                            f"{held}: v-sync was on, so each present waited for the display. That wait is counted in "
                            "the host present times here, as it would be in a game with v-sync on.")
-    if refresh > 0 and abs(interval - 1000 / refresh) < 1000 / refresh * 0.015:
+    try:
+        rtss_limit = float(header.get("rtss_limit", 0)) if header.get("fps_source") == "rtss" else 0.0
+    except ValueError:
+        rtss_limit = 0.0
+    # RTSS's limit, when the app presents at it, explains the wait even at the display's own rate: the limiter holds
+    # each frame until its time, so none are left waiting for the display. RTSS keeps its rate to well under 0.1%, so
+    # a limit set a little above the refresh rate, with the app held back to the display's rate, still reads as a queue.
+    paced_by_rtss = rtss_limit > 0 and abs(interval - 1000 / rtss_limit) < 1000 / rtss_limit * 0.003
+    if not paced_by_rtss and refresh > 0 and abs(interval - 1000 / refresh) < 1000 / refresh * 0.015:
         return PresentWait(wait, interval, refresh, "queue",
                            f"Frames were queuing on the host. {held} while presenting at the display's refresh rate "
                            f"({refresh:g} Hz): the test app made frames a little faster than the display took them, "
@@ -324,8 +332,11 @@ def present_wait(frames, header):
                            "Cap the frame rate a little below the refresh rate (F, or a limiter such as RTSS) to "
                            "measure without it.")
     limiter = "RTSS's frame rate limit" if header.get("fps_source") == "rtss" else "a frame limiter such as RTSS"
+    if refresh > 0:
+        fps, period = 1000 / interval, 1000 / refresh
+        relation = "at" if abs(interval - period) < period * 0.015 else "below" if fps < refresh else "above"
     return PresentWait(wait, interval, refresh, "limiter",
-                       f"{held}, at {1000 / interval:.1f} fps" + (f", below the display's {refresh:g} Hz" if refresh else "")
+                       f"{held}, at {1000 / interval:.1f} fps" + (f", {relation} the display's {refresh:g} Hz" if refresh else "")
                        + f": most likely {limiter}, which waits inside the app's Present. Host present times are "
                        "when the app called Present, so they leave the wait out when the limiter hands the frame on "
                        "before waiting.")

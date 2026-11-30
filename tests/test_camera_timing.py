@@ -183,6 +183,26 @@ class PresentWaitTest(unittest.TestCase):
         self.assertEqual(wait.refresh_hz, 0)
         self.assertIn("at 97.0 fps: most likely a frame limiter such as RTSS", wait.note)
 
+    def test_rtss_at_the_refresh_rate_is_a_limiter_not_a_queue(self):
+        # RTSS capping the app at 97 fps on a display at 97 Hz: each frame is held until its time, so nothing queues
+        header = {"refresh_hz": "97", "vsync": "false", "fps_source": "rtss", "rtss_limit": "97"}
+        wait = present_wait(self.frames(10.309, 10.2), header)
+        self.assertEqual(wait.kind, "limiter")
+        self.assertNotIn("queuing", wait.note)
+        self.assertIn("at 97.0 fps, at the display's 97 Hz: most likely RTSS's frame rate limit", wait.note)
+        # A limit the app isn't presenting at doesn't explain it: frames held back to the display's 97 Hz, whether the
+        # limit is well above it or only a little
+        self.assertEqual(present_wait(self.frames(10.309, 10.2), dict(header, rtss_limit="120")).kind, "queue")
+        self.assertEqual(present_wait(self.frames(10.309, 10.2), dict(header, rtss_limit="97.5")).kind, "queue")
+        # Nor does a limit RTSS didn't set the app's rate with, or one that can't be read
+        self.assertEqual(present_wait(self.frames(10.309, 10.2), dict(header, fps_source="option")).kind, "queue")
+        self.assertEqual(present_wait(self.frames(10.309, 10.2), dict(header, rtss_limit="?")).kind, "queue")
+
+    def test_names_a_limiter_above_the_refresh_rate(self):
+        wait = present_wait(self.frames(10.309, 10.2), {"refresh_hz": "60", "fps_source": "rtss", "rtss_limit": "97"})
+        self.assertEqual(wait.kind, "limiter")
+        self.assertIn("at 97.0 fps, above the display's 60 Hz", wait.note)
+
     def test_explains_vsync(self):
         wait = present_wait(self.frames(10.0, 9.5), {"refresh_hz": "100", "vsync": "1"})
         self.assertEqual(wait.kind, "vsync")
