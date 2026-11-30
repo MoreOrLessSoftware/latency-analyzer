@@ -133,16 +133,29 @@ class Pipeline:
         }
 
 
-def match_captures(app_present_us, capture_present_us, before_us=2000, after_us=8000):
+def match_captures(app_present_us, capture_present_us, after_us=50_000):
     """
-    For each test app present (QPC us), the index of the capture presented with it: the first capture no more than
-    before_us earlier and no more than after_us later, or -1. capture_present_us must be sorted.
+    For each test app present (QPC us, in the order presented), the index of the capture that shows it, or -1.
+    capture_present_us must be sorted. Both are on the host's QPC clock, and a frame can't reach the desktop before
+    the app presents it, so a present's capture is the first one at or after it, up to after_us later. The delay can
+    be most of a frame: on some displays the frame only reaches the desktop just before the app presents the next one,
+    so a window that also looked a little before the present took the previous frame's capture instead. When
+    presents come faster than captures, one capture takes several of them and shows the newest, so only the last
+    present that reaches a capture keeps it. A delay longer than the app's frame interval can't be told from one a
+    frame shorter, so each such present gets the previous frame's capture.
     """
     capture = np.asarray(capture_present_us, dtype=np.float64)
     result = []
+    owner = {}  # capture index -> position in result of the present holding it
     for t in app_present_us:
-        i = int(np.searchsorted(capture, t - before_us))
-        result.append(i if i < len(capture) and capture[i] - t <= after_us else -1)
+        i = int(np.searchsorted(capture, t))
+        if i >= len(capture) or capture[i] - t > after_us:
+            result.append(-1)
+            continue
+        if i in owner:
+            result[owner[i]] = -1
+        owner[i] = len(result)
+        result.append(i)
     return result
 
 

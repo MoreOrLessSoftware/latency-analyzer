@@ -48,8 +48,32 @@ class TracesTest(unittest.TestCase):
     def test_matches_each_present_to_its_capture(self):
         captures = [1000.0, 11_000.0, 21_000.0]
         self.assertEqual(traces.match_captures([500.0, 10_800.0, 20_000.0, 40_000.0], captures), [0, 1, 2, -1])
-        # A capture more than 2 ms before the present is an earlier frame's
+        # A capture before the present is an earlier frame's
         self.assertEqual(traces.match_captures([3500.0], captures), [1])
+        self.assertEqual(traces.match_captures([1200.0], captures), [1])
+        # Too long after the present to be its capture
+        self.assertEqual(traces.match_captures([0.0], [60_000.0]), [-1])
+
+    def test_matches_captures_most_of_a_frame_after_the_present(self):
+        # Frames every 10.31 ms that reach the desktop 9.44 ms after their present, 0.87 ms before the next present
+        presents = [n * 10_310.0 for n in range(5)]
+        captures = [t + 9440.0 for t in presents]
+        self.assertEqual(traces.match_captures(presents, captures), [0, 1, 2, 3, 4])
+
+    def test_a_capture_taking_several_presents_shows_the_newest(self):
+        # The second and third presents came before the desktop was captured again, so one capture shows the third
+        presents = [0.0, 10_000.0, 12_000.0, 30_000.0]
+        captures = [500.0, 12_500.0, 30_500.0]
+        self.assertEqual(traces.match_captures(presents, captures), [0, -1, 1, 2])
+
+    def test_joins_frames_captured_late_in_the_frame(self):
+        frames, sunshine, moonlight = make_run(capture_ms=9.4)
+        joined = traces.join(frames, START_US, sunshine, moonlight)
+        self.assertEqual(len(joined), 40)
+        stages = {s.label: s.stats() for s in traces.analyse(joined, len(frames), "s.csv", "m.csv").stages}
+        self.assertAlmostEqual(stages["host present -> capture"]["median"], 9.4, places=2)
+        self.assertAlmostEqual(stages["capture -> photon, to white"]["median"], 20.0 - 9.4, places=2)
+        self.assertAlmostEqual(stages["client present -> photon, to white"]["median"], 20.0 - 9.4 - 11.0, places=2)
 
     def test_joins_and_measures_every_stage(self):
         frames, sunshine, moonlight = make_run()
