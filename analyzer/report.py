@@ -120,11 +120,13 @@ main { max-width: 860px; margin: 0 auto; padding: 24px 16px 48px; }
 h1 { font-size: 22px; margin: 0 0 2px; word-break: break-all; }
 h2 { font-size: 16px; margin: 28px 0 8px; }
 .sub { color: var(--text-2); margin: 0 0 20px; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 640px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
 .tile .label { color: var(--text-2); font-size: 13px; }
 .tile .value { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .tile .value small { font-size: 15px; font-weight: 400; color: var(--text-2); }
+.tile .extra { color: var(--text-2); font-size: 13px; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 th, td { padding: 4px 10px; text-align: right; white-space: nowrap; }
@@ -295,13 +297,22 @@ def write_camera_report(path, info, flips, frames, pacing, notes, files):
             return None
         return f'{white:.2f} <small>/ {black:.2f} ms</small>'
 
+    def edge_medians(rows):
+        """'white / black' medians of host present -> photon over rows (frames or flips), or None without both edges."""
+        white = [r["latency"] for r in rows if r.get("rising", True)]
+        black = [r["latency"] for r in rows if not r.get("rising", True)]
+        if not white or not black:
+            return None
+        return f'{np.median(white):.2f} <small>/ {np.median(black):.2f} ms</small>'
+
+    # The headline is every frame's median for each edge, as in the by-stage bars; the trigger flips, far fewer, stand
+    # in when the frame numbers couldn't be read, and one median of both edges when only one edge was seen
     tiles = []
-    if flip_latencies:
-        tiles.append(("Host present &rarr; photon, flips, median", f'{np.median(flip_latencies):.2f} <small>ms</small>'))
-    if frame_latencies:
-        tiles.append(("Host present &rarr; photon, every frame, median", f'{np.median(frame_latencies):.2f} <small>ms</small>'))
-    if by_edge("capture -> photon"):
-        tiles.append(("Capture &rarr; photon, to white / black", by_edge("capture -> photon")))
+    headline = edge_medians(frames) or edge_medians(flips)
+    if headline:
+        tiles.append(("Host present &rarr; photon, to white / black", headline))
+    elif frame_latencies or flip_latencies:
+        tiles.append(("Host present &rarr; photon, median", f'{np.median(frame_latencies or flip_latencies):.2f} <small>ms</small>'))
     if CAPTURE_TO_CLIENT_PRESENT in medians:
         tiles.append(("Capture &rarr; client present (Moonlight&#39;s capture to present)",
                       f'{medians[CAPTURE_TO_CLIENT_PRESENT]:.2f} <small>ms</small>'))
@@ -309,10 +320,16 @@ def write_camera_report(path, info, flips, frames, pacing, notes, files):
         tiles.append(("Client present &rarr; photon, to white / black", by_edge("client present -> photon")))
     if pacing.mismatch_ms.size:
         tiles.append(("Pacing, client &minus; host interval, sd", f'{pacing.mismatch_ms.std():.2f} <small>ms</small>'))
-        tiles.append(("Uneven frame intervals", f'{pacing.uneven / pacing.mismatch_ms.size:.1%} <small>of {pacing.mismatch_ms.size}</small>'))
-    if pacing.frames_presented:
+    # Frames the camera didn't see go under the uneven intervals they would have caused, or on their own without pacing
+    not_seen = f'{pacing.not_seen} of {pacing.frames_presented} frames not seen' if pacing.frames_presented else None
+    if pacing.mismatch_ms.size:
+        tiles.append(("Uneven frame intervals", f'{pacing.uneven / pacing.mismatch_ms.size:.1%} <small>of {pacing.mismatch_ms.size}</small>',
+                      not_seen))
+    elif not_seen:
         tiles.append(("Frames not seen", f'{pacing.not_seen} <small>of {pacing.frames_presented}</small>'))
-    out.append('<div class="tiles">' + "".join(f'<div class="tile"><div class="label">{l}</div><div class="value">{v}</div></div>' for l, v in tiles) + "</div>")
+    out.append('<div class="tiles">' + "".join(
+        f'<div class="tile"><div class="label">{t[0]}</div><div class="value">{t[1]}</div>'
+        + (f'<div class="extra">{t[2]}</div>' if len(t) > 2 and t[2] else "") + "</div>" for t in tiles) + "</div>")
 
     if notes:
         out.append("<h2>Notes</h2>")

@@ -192,8 +192,11 @@ class TracesTest(unittest.TestCase):
         self.assertTrue(any("a frame off" in note for note in pipeline.notes))
 
     @staticmethod
-    def write_report(with_traces):
-        """The report for make_run's frames, with or without the traces; returns its HTML and its folder."""
+    def write_report(with_traces, flips=(), keep_frame=lambda f: True):
+        """
+        The report for make_run's frames (those keep_frame keeps) and the given trigger flips, with or without the
+        traces; returns its HTML and its folder.
+        """
         import types
 
         from camera_timing import pacing_stats
@@ -211,12 +214,13 @@ class TracesTest(unittest.TestCase):
             calls = np.arange(20) * 0.010309
             info["present_wait"] = present_wait(np.column_stack([np.arange(20), calls, calls, calls + 0.0102, np.zeros(20)]),
                                                 {"refresh_hz": "100"})
-        frame_rows = [{"frame": f["frame"], "photon_s": f["photon_s"], "latency": f["latency"], "rising": f["rising"]} for f in frames]
+        frame_rows = [{"frame": f["frame"], "photon_s": f["photon_s"], "latency": f["latency"], "rising": f["rising"]}
+                      for f in frames if keep_frame(f)]
         pacing = pacing_stats([f["frame"] for f in frames], [f["photon_s"] for f in frames], [f["present_s"] for f in frames],
                               [f["frame"] for f in frames])
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "run.report.html"
-            write_camera_report(path, info, [], frame_rows, pacing, [],
+            write_camera_report(path, info, list(flips), frame_rows, pacing, [],
                                 {"flips": Path(d) / "a.csv", "frames": Path(d) / "b.csv", "regions": Path(d) / "c.png"})
             return path.read_text(encoding="utf-8"), d
 
@@ -234,10 +238,41 @@ class TracesTest(unittest.TestCase):
         self.assertIn(">To white</text>", html)
         self.assertIn(">To black</text>", html)
         self.assertIn("Pacer hold → client present", html)
+        # One headline for host present -> photon, every frame's median for each edge; no flips or capture -> photon
+        self.assertIn('<div class="label">Host present &rarr; photon, to white / black</div>'
+                      '<div class="value">20.00 <small>/ 20.00 ms</small></div>', html)
+        self.assertNotIn("flips, median", html)
+        self.assertNotIn("every frame, median", html)
+        self.assertNotIn("Capture &rarr; photon, to white / black", html)
+        # Then the stream's parts in order, and the pacing
+        labels = ["Host present &rarr; photon, to white / black",
+                  "Capture &rarr; client present (Moonlight&#39;s capture to present)",
+                  "Client present &rarr; photon, to white / black", "Pacing, client &minus; host interval, sd",
+                  "Uneven frame intervals"]
+        positions = [html.index(f'<div class="label">{label}</div>') for label in labels]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn('<div class="label">Host present &rarr; capture</div>', html)
+        # Frames not seen are a line under the uneven intervals, not a tile of their own
+        self.assertIn('<div class="extra">0 of 40 frames not seen</div>', html)
+        self.assertNotIn('<div class="label">Frames not seen</div>', html)
         # What each source measures, above the pipeline's stages
         self.assertIn('aria-label="Host present to photon, by source"', html)
         self.assertLess(html.index("by source"), html.index("<th>Stage</th>"))
         self.assertGreater(html.index("by source"), html.index("<h2>Pipeline, from"))
+
+    def test_headline_falls_back_to_the_flips_then_to_one_median(self):
+        flips = [{"latency": 30.0 + i % 2, "rising": i % 2 == 0} for i in range(4)]
+        # Frames turning only one way can't give both edges: the flips, turning both ways, do
+        html, _ = self.write_report(False, flips, keep_frame=lambda f: f["rising"])
+        self.assertIn('<div class="value">30.00 <small>/ 31.00 ms</small></div>', html)
+        # Nothing turning both ways: one median of the frames that were seen
+        html, _ = self.write_report(False, keep_frame=lambda f: f["rising"])
+        self.assertIn('<div class="label">Host present &rarr; photon, median</div><div class="value">20.00 <small>ms</small>',
+                      html)
+        # Nothing seen at all: no headline
+        html, _ = self.write_report(False, keep_frame=lambda f: False)
+        self.assertNotIn("Host present &rarr; photon, median", html)
+        self.assertNotIn("Host present &rarr; photon, to white / black</div>", html)
 
     def test_report_without_traces_names_no_client_or_folder(self):
         # Most hosts and clients write no traces: nothing about Moonlight, and only file names, as reports get shared
