@@ -10,7 +10,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "analyzer"))
 
 from analyze_video import find_fiducials  # noqa: E402
-from report import dot_plot, nice_step  # noqa: E402
+from report import dot_plot, nice_step, time_scatter  # noqa: E402
 
 
 def bullseye(image, x, y, white):
@@ -63,11 +63,25 @@ class ReportTest(unittest.TestCase):
             {"input": 2, "latency": 22.6, "rising": False},
         ]
         svg = dot_plot(flips, 97)
-        self.assertEqual(svg.count('class="dot"'), 1)
+        # Turning white outlined, turning black filled, as in the every-frame chart
+        self.assertIn('<circle class="dot hollow" cx="', svg)
         self.assertEqual(svg.count('class="dot hollow"'), 1)
+        self.assertEqual(svg.count('class="dot fall"'), 1)
+        self.assertLess(svg.index('class="dot hollow"'), svg.index('class="dot fall"'))
         self.assertIn("Flip 2: 22.60 ms, trigger turned black, 2.19 frames", svg)
         # Gridlines every stream frame, labelled
         self.assertIn("2 frames", svg)
+
+    def test_frame_scatter_colours_each_direction(self):
+        svg = time_scatter([(0.0, 20.0, True), (0.01, 22.0, False), (0.02, 20.1, True)])
+        # Both directions filled: turning black takes the second colour by class
+        self.assertEqual(svg.count('<circle cx='), 2)
+        self.assertEqual(svg.count('<circle class="fall"'), 1)
+        self.assertEqual(svg.count('r="1.6"/>'), 3)
+        # Without the direction, plain dots
+        svg = time_scatter([(0.0, 20.0), (0.01, 22.0)])
+        self.assertEqual(svg.count('<circle cx='), 2)
+        self.assertNotIn('class="fall"', svg)
 
 
 if __name__ == "__main__":

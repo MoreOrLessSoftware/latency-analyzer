@@ -76,9 +76,10 @@ def dot_plot(presses, stream_fps):
         tip = f'Flip {p["input"]}: {p["latency"]:.2f} ms, trigger {"turned white" if p["rising"] else "turned black"}'
         if stream_fps:
             tip += f', {p["latency"] / (1000 / stream_fps):.2f} frames'
-        cls = "dot" if p["rising"] else "dot hollow"
+        # As in the every-frame chart: turning white outlined, turning black filled in the second colour
+        cls = "dot hollow" if p["rising"] else "dot fall"
         parts.append(f'<g class="hit" data-tip="{html.escape(tip)}"><rect x="{x - 9:.1f}" y="{top}" width="18" height="{height - top - bottom}" fill="transparent"/>'
-                     f'<circle class="{cls}" cx="{x:.1f}" cy="{y:.1f}" r="{5 if p["rising"] else 4}"/></g>')
+                     f'<circle class="{cls}" cx="{x:.1f}" cy="{y:.1f}" r="{4 if p["rising"] else 5}"/></g>')
     parts.append("</svg>")
     return "".join(parts)
 
@@ -133,6 +134,7 @@ th, td { padding: 4px 10px; text-align: right; white-space: nowrap; }
 th:first-child, td:first-child { text-align: left; }
 thead th { color: var(--text-2); font-weight: 500; border-bottom: 1px solid var(--border); }
 tbody th { font-weight: 500; }
+th .aside { display: block; color: var(--text-2); font-size: 12px; font-weight: 400; }
 .legend { color: var(--text-2); font-size: 13px; margin: 4px 0 0; }
 .legend svg { vertical-align: -2px; }
 svg.chart { width: 100%; height: auto; display: block; }
@@ -142,6 +144,7 @@ svg .tick { fill: var(--text-2); font-size: 11px; }
 svg .tick.frame { fill: var(--muted); }
 svg .dot { fill: var(--series); }
 svg .dot.hollow { fill: var(--surface); stroke: var(--series); stroke-width: 2; }
+svg .dot.fall { fill: var(--series-2); }
 svg .hit:hover .dot { stroke: var(--text); stroke-width: 2; }
 svg .dots circle { fill: var(--series); fill-opacity: 0.6; }
 svg .dots circle.fall { fill: var(--series-2); }
@@ -349,8 +352,8 @@ def write_camera_report(path, info, flips, frames, pacing, notes, files):
         out.append("<h2>Host present &rarr; photon, every trigger flip, ms</h2>")
         out.append(f'<div class="card">{dot_plot(presses, stream_fps)}'
                    '<p class="legend">From the host presenting the flip to the trigger crossing halfway on the client display. '
-                   '<svg width="12" height="12"><circle cx="6" cy="6" r="5" fill="var(--series)"/></svg> turned white &nbsp; '
-                   '<svg width="12" height="12"><circle cx="6" cy="6" r="4" fill="none" stroke="var(--series)" stroke-width="2"/></svg> turned black'
+                   '<svg width="12" height="12"><circle cx="6" cy="6" r="4" fill="none" stroke="var(--series)" stroke-width="2"/></svg> turned white &nbsp; '
+                   '<svg width="12" height="12"><circle cx="6" cy="6" r="5" fill="var(--series-2)"/></svg> turned black'
                    + ("" if stream_fps else " &nbsp; (pass --stream-fps for frame gridlines)") + "</p></div>")
 
     if frames:
@@ -408,7 +411,14 @@ def write_camera_report(path, info, flips, frames, pacing, notes, files):
                    '<th>p10</th><th>p90</th></tr></thead><tbody>')
         for stage in pipeline.stages:
             st = stage.stats()
-            out.append(f'<tr><th>{esc(st["label"]).replace("-&gt;", "&rarr;")}</th><td>{esc(st["source"])}</td><td>{st["n"]}</td><td>{st["median"]:.2f}</td>'
+            # A long aside in a stage's name goes on its own smaller line, so it doesn't widen the column
+            name, _, aside = st["label"].partition(" (")
+            name = esc(name).replace("-&gt;", "&rarr;")
+            if len(aside) > 20:
+                name += f'<span class="aside">({esc(aside)}</span>'
+            elif aside:
+                name += f' ({esc(aside)}'
+            out.append(f'<tr><th>{name}</th><td>{esc(st["source"])}</td><td>{st["n"]}</td><td>{st["median"]:.2f}</td>'
                        f'<td>{st["sd"]:.2f}</td><td>{st["p10"]:.2f}</td><td>{st["p90"]:.2f}</td></tr>')
         out.append("</tbody></table></div>")
         checks = pipeline.checks

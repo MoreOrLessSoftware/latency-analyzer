@@ -252,6 +252,9 @@ class TracesTest(unittest.TestCase):
         positions = [html.index(f'<div class="label">{label}</div>') for label in labels]
         self.assertEqual(positions, sorted(positions))
         self.assertNotIn('<div class="label">Host present &rarr; capture</div>', html)
+        # In the stage table, Moonlight's long name for the stage goes on a smaller line of its own; short asides stay inline
+        self.assertIn('<th>capture &rarr; client present<span class="aside">(Moonlight&#x27;s capture to present)</span></th>', html)
+        self.assertIn('<th>ready &rarr; client present (pacer hold)</th>', html)
         # Frames not seen are a line under the uneven intervals, not a tile of their own
         self.assertIn('<div class="extra">0 of 40 frames not seen</div>', html)
         self.assertNotIn('<div class="label">Frames not seen</div>', html)
