@@ -436,6 +436,13 @@ photon. The host's part (capture, encode, send), the network on its own, the cli
 client display's each take their own colour; the comparison report draws the same bars for each run. Sunshine sends
 while it is still encoding, so the network shows twice: before the first packet arrives and before the last.
 
+Above the pipeline's stages, **host present → photon, by source** shows what each source measures on that same
+timeline, for frames turning white: one bar for the camera (host present → photon), one for Sunshine (host present →
+capture, then capture → frame sent) and one for Moonlight (capture → first packet → client present, starting at
+Sunshine's capture through Moonlight's clock sync). Dashed lines mark where they meet. What is left of the camera's
+time after Sunshine's and Moonlight's, the client present → photon, is worked out rather than measured, so it is
+hatched at the end of Moonlight's bar. Without Moonlight's trace, the hatched bar is the capture → photon instead.
+
 Either log works alone. With only Sunshine's, the client stages are missing. With only Moonlight's, its rows are
 matched to the test app's frames by lining up the frame-to-frame jitter of their timestamps; the host stages are
 missing, and the report warns when the match is uncertain (very even presents leave little to line up). When there

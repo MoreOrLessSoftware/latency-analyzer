@@ -376,13 +376,17 @@ def write_camera_report(path, info, flips, frames, pacing, notes, files):
                   f'{" and ".join(esc(name) for name in logs)}. ')
         if pipeline.moonlight_file:
             legend += ('Client stages are on Moonlight&#39;s clock, which is offset from the host&#39;s by an unknown amount, '
-                       'so no stage spans both except through the camera. ')
+                       'so no stage spans both except through Moonlight&#39;s clock sync or the camera. ')
         if not pipeline.sunshine_file:
             legend += ('Without Sunshine&#39;s frame log, Moonlight&#39;s rows were matched to the test app&#39;s frames by '
                        'the pattern of their timing, and the host&#39;s stages are missing. ')
         if not pipeline.moonlight_file:
             legend += 'Add Moonlight&#39;s pacing trace for the client&#39;s stages. '
         out.append(f'<p class="legend">{legend}</p>')
+        # How the camera, Sunshine and Moonlight each cover the path, on the host present's timeline
+        by_source = phases.source_chart(median, "white")
+        if by_source:
+            out.append(f'<div class="card">{by_source}</div>')
         out.append('<div class="card"><table><thead><tr><th>Stage</th><th>Source</th><th>n</th><th>median</th><th>sd</th>'
                    '<th>p10</th><th>p90</th></tr></thead><tbody>')
         for stage in pipeline.stages:

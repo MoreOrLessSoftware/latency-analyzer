@@ -234,6 +234,10 @@ class TracesTest(unittest.TestCase):
         self.assertIn(">To white</text>", html)
         self.assertIn(">To black</text>", html)
         self.assertIn("Pacer hold → client present", html)
+        # What each source measures, above the pipeline's stages
+        self.assertIn('aria-label="Host present to photon, by source"', html)
+        self.assertLess(html.index("by source"), html.index("<th>Stage</th>"))
+        self.assertGreater(html.index("by source"), html.index("<h2>Pipeline, from"))
 
     def test_report_without_traces_names_no_client_or_folder(self):
         # Most hosts and clients write no traces: nothing about Moonlight, and only file names, as reports get shared

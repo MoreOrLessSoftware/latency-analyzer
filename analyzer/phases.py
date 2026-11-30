@@ -43,7 +43,20 @@ svg .seg.whole { fill: var(--muted); }
 svg .bar-label { fill: var(--text); font-size: 12px; }
 svg .seg-label { fill: #fff; font-size: 11px; }
 svg .seg-label.network { fill: #0b0b0b; }
+svg .seg.camera { fill: var(--muted); }
+svg .seg-label.camera { fill: #0b0b0b; }
+svg .seg.derived { fill: url(#hatch-derived); stroke: var(--series-3); stroke-width: 1; }
+svg .seg-label.derived { fill: var(--text); }
+svg .hatch-bg { fill: var(--series-3); fill-opacity: 0.25; }
+svg .hatch-line { stroke: var(--series-3); stroke-width: 2.5; }
+svg .mark { stroke: var(--text-2); stroke-width: 1; stroke-dasharray: 3 3; }
+svg .mark-label { fill: var(--text-2); font-size: 11px; }
 """
+
+# The by-source chart's rows: what the camera measures, then each log. The camera's bar is a neutral grey, each log
+# takes the colour of its side of the stream in the by-stage chart, and a span worked out from the others is hatched.
+CAMERA, DERIVED = "camera", "derived"
+SOURCE_NAMES = {CAMERA: "Camera: host present → photon", HOST: "Sunshine (host)", CLIENT: "Moonlight (client)"}
 
 
 def milestones(m):
@@ -150,6 +163,29 @@ def waterfall(m, local=False):
     return rows
 
 
+CHART_WIDTH, CHART_RIGHT = 760, 20
+
+
+def _axis(aria_label, highest, left, height, top, bottom):
+    """
+    The opening of a chart's SVG with its vertical gridlines and ms scale from the host present, up to the next whole
+    step above highest. Returns (x_of, parts): x_of maps ms to x, and parts is the SVG so far, to add to and close.
+    """
+    width, right = CHART_WIDTH, CHART_RIGHT
+    step = 5 if highest <= 60 else 10
+    top_value = step * (int(highest / step) + 1)
+    x_of = lambda v: left + v / top_value * (width - left - right)
+    parts = [f'<svg class="chart" viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(aria_label)}">']
+    v = 0
+    while v <= top_value + 1e-9:
+        x = x_of(v)
+        parts.append(f'<line class="grid" x1="{x:.1f}" x2="{x:.1f}" y1="{top}" y2="{height - bottom}"/>')
+        parts.append(f'<text class="tick" x="{x:.1f}" y="{height - bottom + 16}" text-anchor="middle">{v:g}</text>')
+        v += step
+    parts.append(f'<text class="tick" x="{width - right}" y="{height - 4}" text-anchor="end">ms after the host present</text>')
+    return x_of, parts
+
+
 def bar_chart(rows, label_width=170, note="Medians of each stage, so a bar adds up to its measured host present "
                                           "&rarr; photon median."):
     """
@@ -159,20 +195,10 @@ def bar_chart(rows, label_width=170, note="Medians of each stage, so a bar adds 
     rows = [(label, segs) for label, segs in rows if segs]
     if not rows:
         return ""
-    width, left, right, row_h, top, bottom = 760, label_width, 20, 30, 8, 34
+    width, left, right, row_h, top, bottom = CHART_WIDTH, label_width, CHART_RIGHT, 30, 8, 34
     height = top + bottom + row_h * len(rows)
     highest = max(sum(max(s[2], 0) for s in segs) for _, segs in rows)
-    step = 5 if highest <= 60 else 10
-    top_value = step * (int(highest / step) + 1)
-    x_of = lambda v: left + v / top_value * (width - left - right)
-    parts = [f'<svg class="chart" viewBox="0 0 {width} {height}" role="img" aria-label="Host present to photon, by stage">']
-    v = 0
-    while v <= top_value + 1e-9:
-        x = x_of(v)
-        parts.append(f'<line class="grid" x1="{x:.1f}" x2="{x:.1f}" y1="{top}" y2="{height - bottom}"/>')
-        parts.append(f'<text class="tick" x="{x:.1f}" y="{height - bottom + 16}" text-anchor="middle">{v:g}</text>')
-        v += step
-    parts.append(f'<text class="tick" x="{width - right}" y="{height - 4}" text-anchor="end">ms after the host present</text>')
+    x_of, parts = _axis("Host present to photon, by stage", highest, left, height, top, bottom)
     for i, (label, segs) in enumerate(rows):
         y = top + i * row_h + 5
         h = row_h - 10
@@ -199,4 +225,104 @@ def bar_chart(rows, label_width=170, note="Medians of each stage, so a bar adds 
     legend = " &nbsp; ".join(f'<svg width="12" height="12"><rect width="12" height="12" rx="2" class="seg {p}" '
                              f'style="fill: var(--{PHASE_COLOURS[p]})"/></svg> {html.escape(names[p])}'
                              for p in (HOST, NETWORK, CLIENT, DISPLAY, WHOLE) if p in used)
+    return "".join(parts) + f'<p class="legend">{legend}. Hover a segment for its stage. {note}</p>'
+
+
+def source_rows(m, direction):
+    """
+    What each source measures on its own, on the host present's timeline, for frames turning white or black. Returns
+    (rows, marks, notes): rows are (label, [(name, kind, start ms, ms)]) where kind is CAMERA, HOST (Sunshine),
+    CLIENT (Moonlight) or DERIVED; marks are (name, ms) where the sources meet; notes explain anything drawn
+    differently from what was measured. Empty without the camera's median or Sunshine's capture time, which places
+    everything after the host present.
+
+    The camera times the whole path; Sunshine, the host present to the capture and the frame's sending; Moonlight,
+    the capture to its own present, through its clock sync with the host. What is left of the camera's time after
+    Sunshine's and Moonlight's is worked out rather than measured: the client present to the photon with Moonlight's
+    trace, or the capture to the photon without it.
+    """
+    total, capture = m(f"frames_to_{direction}"), m(HOST_TO_CAPTURE)
+    if total is None or capture is None:
+        return [], [], []
+    rows = [("Camera", [(f"Host present → photon, to {direction} (camera)", CAMERA, 0.0, total)])]
+    sunshine = [("Host present → capture (test app and Sunshine)", HOST, 0.0, capture)]
+    if m(CAPTURE_TO_SENT) is not None:
+        sunshine.append(("Capture → frame sent (Sunshine)", HOST, capture, m(CAPTURE_TO_SENT)))
+    rows.append(("Sunshine", sunshine))
+    marks, notes = [("capture", capture)], []
+    client_present = m(CAPTURE_TO_CLIENT_PRESENT)
+    if client_present is None:
+        rest = total - capture
+        derived = ("Capture → photon (camera minus Sunshine)", DERIVED, capture, max(rest, 0.0))
+        rows.append(("Rest", [derived]))
+        end = capture
+    else:
+        first = m(FIRST_TO_CLIENT_PRESENT)
+        if first is not None and 0 < first < client_present:
+            moonlight = [("Capture → first packet (Moonlight)", CLIENT, capture, client_present - first),
+                         ("First packet → client present (Moonlight)", CLIENT, capture + client_present - first, first)]
+        else:
+            moonlight = [("Capture → client present (Moonlight)", CLIENT, capture, client_present)]
+        end = capture + client_present
+        rest = total - end
+        moonlight.append(("Client present → photon (camera minus Sunshine and Moonlight)", DERIVED, end, max(rest, 0.0)))
+        rows.append(("Moonlight", moonlight))
+        marks.append(("client present", end))
+    if rest < 0:
+        notes.append(f"Sunshine's and Moonlight's spans end {-rest:.2f} ms after the camera's photon, so the clocks "
+                     "they were placed with don't line up; the worked-out span is drawn empty.")
+    return rows, marks, notes
+
+
+def source_chart(m, direction="white", label_width=90):
+    """
+    An SVG of what the camera, Sunshine and Moonlight each measure (see source_rows), one bar each on one scale from
+    the host present, with dashed lines where they meet, and its legend. "" when the run can't be placed.
+    """
+    rows, marks, notes = source_rows(m, direction)
+    if not rows:
+        return ""
+    left, row_h, top, bottom = label_width, 30, 22, 34
+    height = top + bottom + row_h * len(rows)
+    highest = max(start + max(value, 0) for _, segs in rows for _, _, start, value in segs)
+    x_of, parts = _axis("Host present to photon, by source", highest, left, height, top, bottom)
+    parts.append('<defs><pattern id="hatch-derived" width="6" height="6" patternUnits="userSpaceOnUse" '
+                 'patternTransform="rotate(45)"><rect class="hatch-bg" width="6" height="6"/>'
+                 '<line class="hatch-line" x1="0" y1="0" x2="0" y2="6"/></pattern></defs>')
+    for name, at in marks:
+        x = x_of(at)
+        parts.append(f'<line class="mark" x1="{x:.1f}" x2="{x:.1f}" y1="{top - 4}" y2="{height - bottom}"/>')
+        parts.append(f'<text class="mark-label" x="{x:.1f}" y="{top - 8}" text-anchor="middle">{html.escape(name)}</text>')
+    for i, (label, segs) in enumerate(rows):
+        y = top + i * row_h + 5
+        h = row_h - 10
+        parts.append(f'<text class="bar-label" x="{left - 8}" y="{y + h / 2 + 4:.1f}" text-anchor="end">{html.escape(label)}</text>')
+        for name, kind, start, value in segs:
+            x0, x1 = x_of(start), x_of(start + max(value, 0))
+            tip = f"{name}: {value:.2f} ms (from {start:.2f} to {start + value:.2f})"
+            w = max(x1 - x0 - 2, 0.5)
+            parts.append(f'<g class="hit" data-tip="{html.escape(tip)}"><rect class="seg {kind}" x="{x0:.1f}" y="{y:.1f}" '
+                         f'width="{w:.1f}" height="{h}" rx="2"/>')
+            if w > 34:
+                parts.append(f'<text class="seg-label {kind}" x="{x0 + w / 2:.1f}" y="{y + h / 2 + 4:.1f}" '
+                             f'text-anchor="middle">{value:.1f}</text>')
+            parts.append("</g>")
+        end = max(start + max(value, 0) for _, _, start, value in segs)
+        parts.append(f'<text class="tick" x="{x_of(end) + 4:.1f}" y="{y + h / 2 + 4:.1f}">{end:.1f}</text>')
+    parts.append("</svg>")
+    kinds = {kind for _, segs in rows for _, kind, _, _ in segs}
+    swatches = [(k, SOURCE_NAMES[k]) for k in (CAMERA, HOST, CLIENT) if k in kinds]
+    rest = "Camera minus the others: client present → photon" if CLIENT in kinds else "Camera minus Sunshine: capture → photon"
+    swatches.append((DERIVED, rest))
+    legend = " &nbsp; ".join(f'<svg width="12" height="12"><rect width="12" height="12" rx="2" class="seg {k}"/></svg> '
+                             f'{html.escape(name)}' for k, name in swatches)
+    other = "black" if direction == "white" else "white"
+    note = f"Medians for frames turning {direction}."
+    if CLIENT in kinds:
+        note += (" Moonlight&#39;s span starts at Sunshine&#39;s capture, placed on the host&#39;s clock through "
+                 "Moonlight&#39;s clock sync.")
+    if m(f"frames_to_{other}") is not None:
+        note += (f" Frames turning {other} only differ in the camera&#39;s total and the worked-out span "
+                 f"({m(f'frames_to_{other}') - m(f'frames_to_{direction}'):+.2f} ms here).")
+    note = " ".join([note] + [html.escape(n) for n in notes])
     return "".join(parts) + f'<p class="legend">{legend}. Hover a segment for its stage. {note}</p>'
