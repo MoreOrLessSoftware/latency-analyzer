@@ -56,6 +56,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * Films the client display at 240 fps while keeping the phone's clock synced with the host, so the analyzer can
@@ -77,6 +78,8 @@ public class MainActivity extends Activity implements Recorder.Listener {
     private static final String UNNAMED = "latency";
     /** Recordings stop by themselves after this long. */
     private static final int AUTO_STOP_S = 20;
+    /** A whole dotted IPv4 address, which the host field uses as soon as it's typed. */
+    private static final Pattern IPV4 = Pattern.compile("((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)");
     private static final long SCAN_INTERVAL_MS = 250;
     /** The screen has to stay in place this long before the countdown starts. */
     private static final long STEADY_MS = 1000;
@@ -123,6 +126,14 @@ public class MainActivity extends Activity implements Recorder.Listener {
 
     private EditText nameField;
     private EditText hostField;
+    private View nameRow;
+    private View hostRow;
+    /** The host field's value the clock sync was last pointed at, or null before the first time. */
+    private String appliedHost;
+    /** Counts host changes, so a slow lookup doesn't overwrite a later change. */
+    private int hostGeneration;
+    /** Why the host field's value couldn't be used, or null. */
+    private String hostError;
     private Button recordButton;
     private ColorStateList recordTint;
     private LinearLayout decisionRow;
@@ -159,7 +170,7 @@ public class MainActivity extends Activity implements Recorder.Listener {
         buildViews();
         WifiManager wifi = getSystemService(WifiManager.class);
         wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "latency-cam");
-        applyHost(prefs.getString("host", ""));
+        commitHost();
         openLink(getIntent());
     }
 
@@ -367,19 +378,44 @@ public class MainActivity extends Activity implements Recorder.Listener {
         nameField = field("Test name, e.g. amf-av1-4ktv", InputType.TYPE_CLASS_TEXT);
         nameField.setText(prefs.getString("name", ""));
         page.addView(label("Test name"));
-        page.addView(withClearButton(nameField, "Clear test name"));
+        nameRow = withClearButton(nameField, "Clear test name");
+        page.addView(nameRow);
 
         hostField = field("Host IP, blank to find it", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         hostField.setText(prefs.getString("host", ""));
         hostField.setImeOptions(hostField.getImeOptions() | EditorInfo.IME_ACTION_DONE);
+        // Blank or a whole IPv4 address is used as soon as it's typed. Anything else, such as a host name or an
+        // address partly typed, waits for Done, leaving the field, Record, or leaving the app: looking it up on every
+        // keystroke would try names half typed, and would take "192.168.1" for 192.168.0.1.
+        hostField.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                String host = s.toString().trim();
+                if (host.isEmpty() || IPV4.matcher(host).matches()) {
+                    commitHost();
+                }
+            }
+        });
+        hostField.setOnFocusChangeListener((v, hasFocus) -> {
+            if (!hasFocus) {
+                commitHost();
+            }
+        });
         hostField.setOnEditorActionListener((v, actionId, event) -> {
-            String host = hostField.getText().toString().trim();
-            prefs.edit().putString("host", host).apply();
-            applyHost(host);
+            commitHost();
             return false;
         });
         page.addView(label("Host"));
-        page.addView(withClearButton(hostField, "Clear host"));
+        hostRow = withClearButton(hostField, "Clear host");
+        page.addView(hostRow);
 
         recordButton = new Button(this);
         recordButton.setText("Record");
@@ -388,6 +424,8 @@ public class MainActivity extends Activity implements Recorder.Listener {
         recordButton.setOnClickListener(v -> {
             cancelAutoStart();
             if (!recorder.isRecording()) {
+                // Record what the field shows, even if Done wasn't pressed
+                commitHost();
                 // In case the QR code is still up: filming that would be a wasted run
                 askHostForPattern(null);
             }
@@ -480,6 +518,7 @@ public class MainActivity extends Activity implements Recorder.Listener {
     }
 
     private void showTab(boolean recording) {
+        commitHost();
         onRecordingTab = recording;
         // The camera only runs while the Recording tab is showing
         if (recording) {
@@ -513,7 +552,7 @@ public class MainActivity extends Activity implements Recorder.Listener {
         return field;
     }
 
-    /** The field with a button beside it that empties it, shown while it has text, and keeps the keyboard up. */
+    /** The field with a button beside it that empties it, shown while it has text. Clearing doesn't focus the field, so the keyboard stays down. */
     private View withClearButton(EditText field, String description) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -523,11 +562,7 @@ public class MainActivity extends Activity implements Recorder.Listener {
         clear.setImageTintList(ColorStateList.valueOf(MUTED));
         clear.setBackground(null);
         clear.setContentDescription(description);
-        clear.setOnClickListener(v -> {
-            field.setText("");
-            field.requestFocus();
-            getSystemService(InputMethodManager.class).showSoftInput(field, 0);
-        });
+        clear.setOnClickListener(v -> field.setText(""));
         clear.setVisibility(field.length() > 0 ? View.VISIBLE : View.GONE);
         field.addTextChangedListener(new TextWatcher() {
             @Override
@@ -613,18 +648,59 @@ public class MainActivity extends Activity implements Recorder.Listener {
     // -----------------------------------------------------------------------------------------------------------------
     // Recording
 
+    /** Save the host field and point the clock sync at it, if it changed. */
+    private void commitHost() {
+        String host = hostField.getText().toString().trim();
+        // Changing host mid-recording would lose the clock sync samples it needs; the field is locked meanwhile
+        if (host.equals(appliedHost) || recorder.isRecording()) {
+            return;
+        }
+        appliedHost = host;
+        prefs.edit().putString("host", host).apply();
+        applyHost(host);
+    }
+
+    /** @param host An address or name, or "" to find the host by broadcast. */
     private void applyHost(String host) {
+        int generation = ++hostGeneration;
+        hostError = null;
         if (host.isEmpty()) {
             clockSync.setHost(null);
+            updateSyncText();
             return;
         }
         new Thread(() -> {
             try {
-                clockSync.setHost(InetAddress.getByName(host));
+                InetAddress address = InetAddress.getByName(host);
+                ui.post(() -> {
+                    if (generation == hostGeneration) {
+                        clockSync.setHost(address);
+                        updateSyncText();
+                    }
+                });
             } catch (java.net.UnknownHostException e) {
-                ui.post(() -> syncText.setText("Unknown host " + host));
+                ui.post(() -> {
+                    if (generation == hostGeneration) {
+                        hostError = "Sync: unknown host " + host;
+                        updateSyncText();
+                    }
+                });
             }
         }, "resolve").start();
+    }
+
+    /** Lock the test name and host while recording: the run is already using them. */
+    private void lockFields(boolean locked) {
+        if (locked && (nameField.hasFocus() || hostField.hasFocus())) {
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(hostField.getWindowToken(), 0);
+        }
+        for (View row : new View[] {nameRow, hostRow}) {
+            ViewGroup group = (ViewGroup) row;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                group.getChildAt(i).setEnabled(!locked);
+            }
+            row.setAlpha(locked ? 0.5f : 1f);
+        }
     }
 
     private void toggleRecording() {
@@ -632,7 +708,7 @@ public class MainActivity extends Activity implements Recorder.Listener {
             recorder.stopRecording();
             recordButton.setEnabled(false);
             recordButton.setText("Saving…");
-            setRecordColor(false);
+            showRecording(false);
             return;
         }
         if (pendingName != null) {
@@ -640,18 +716,26 @@ public class MainActivity extends Activity implements Recorder.Listener {
             recordText.setText("Kept " + pendingName + " on the phone without uploading it.");
             clearPending();
         }
+        commitHost();
         String test = fileSafe(nameField.getText().toString());
         prefs.edit().putString("name", nameField.getText().toString().trim()).apply();
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
         recordingTestName = test.isEmpty() ? "" : nameField.getText().toString().trim();
         recorder.startRecording((test.isEmpty() ? UNNAMED : test) + "_" + stamp);
         recordButton.setText(String.format(Locale.US, "Stop · %d s left", AUTO_STOP_S));
-        setRecordColor(true);
+        showRecording(true);
     }
 
-    private void setRecordColor(boolean recording) {
+    /**
+     * Show whether a recording is running: the Record button turns red, the fields lock, and the Results tab is
+     * disabled, since leaving the Recording tab closes the camera.
+     */
+    private void showRecording(boolean recording) {
         recordButton.setBackgroundTintList(recording ? ColorStateList.valueOf(RED) : recordTint);
         recordButton.setTextColor(recording ? Color.WHITE : Color.BLACK);
+        lockFields(recording);
+        resultsTab.setEnabled(!recording);
+        resultsTab.setAlpha(recording ? 0.4f : 1f);
     }
 
     private void clearPending() {
@@ -855,6 +939,7 @@ public class MainActivity extends Activity implements Recorder.Listener {
 
     @Override
     protected void onPause() {
+        commitHost();
         resumed = false;
         ui.removeCallbacks(statusTick);
         ui.removeCallbacks(scanTick);
@@ -891,7 +976,7 @@ public class MainActivity extends Activity implements Recorder.Listener {
         updateCameraPlaceholder();
         recordButton.setEnabled(false);
         recordButton.setText("Record");
-        setRecordColor(false);
+        showRecording(false);
     }
 
     private void openCameraIfReady() {
@@ -916,18 +1001,29 @@ public class MainActivity extends Activity implements Recorder.Listener {
         }
     }
 
+    /** Show how the clock sync is going; called on each status tick, and at once when the host changes. */
+    private void updateSyncText() {
+        ClockSync.Status s = clockSync.status();
+        if (hostError != null) {
+            // The sync carries on with the host it had, so say so rather than seem to use the field
+            syncText.setText(s.host == null ? hostError : hostError + "\nstill syncing with " + s.host);
+            syncText.setTextColor(AMBER);
+        } else if (s.samples == 0) {
+            syncText.setText(s.host == null ? "Sync: looking for the host…" : "Sync: no answer from " + s.host);
+            syncText.setTextColor(AMBER);
+        } else {
+            // With the field blank, the host is whichever answered the broadcast first
+            String found = "".equals(appliedHost) ? " (found)" : "";
+            syncText.setText(String.format(Locale.US, "Sync: %s%s\nfastest round trip %.2f ms\noffset wander %.3f ms over 10 s",
+                s.host, found, s.minRttMs, s.offsetSpreadMs));
+            syncText.setTextColor(s.minRttMs < 5 && s.offsetSpreadMs < 0.75 ? GREEN : AMBER);
+        }
+    }
+
     private final Runnable statusTick = new Runnable() {
         @Override
         public void run() {
-            ClockSync.Status s = clockSync.status();
-            if (s.samples == 0) {
-                syncText.setText(s.host == null ? "Sync: looking for the host…" : "Sync: no answer from " + s.host);
-                syncText.setTextColor(AMBER);
-            } else {
-                syncText.setText(String.format(Locale.US, "Sync: %s\nfastest round trip %.2f ms\noffset wander %.3f ms over 10 s",
-                    s.host, s.minRttMs, s.offsetSpreadMs));
-                syncText.setTextColor(s.minRttMs < 5 && s.offsetSpreadMs < 0.75 ? GREEN : AMBER);
-            }
+            updateSyncText();
             if (recorder.isRecording()) {
                 double seconds = (SystemClock.elapsedRealtimeNanos() - recorder.recordingStartRealtimeNs()) / 1e9;
                 int frames = recorder.framesRecorded();
@@ -1088,8 +1184,7 @@ public class MainActivity extends Activity implements Recorder.Listener {
         String host = link.chooseHost(addresses, prefixes);
         if (host != null) {
             hostField.setText(host);
-            prefs.edit().putString("host", host).apply();
-            applyHost(host);
+            commitHost();
         }
     }
 
@@ -1141,7 +1236,7 @@ public class MainActivity extends Activity implements Recorder.Listener {
             cameraText.setText(description);
             recordButton.setEnabled(true);
             recordButton.setText("Record");
-            setRecordColor(false);
+            showRecording(false);
         });
     }
 
@@ -1151,7 +1246,7 @@ public class MainActivity extends Activity implements Recorder.Listener {
             cameraText.setText(message);
             boolean recording = recorder.isRecording();
             recordButton.setText(recording ? "Stop" : "Record");
-            setRecordColor(recording);
+            showRecording(recording);
         });
     }
 
@@ -1163,7 +1258,7 @@ public class MainActivity extends Activity implements Recorder.Listener {
             cameraText.setText(reason);
             recordButton.setEnabled(false);
             recordButton.setText("Record");
-            setRecordColor(false);
+            showRecording(false);
             // Try again in a moment, in case it was only taken briefly
             ui.postDelayed(this::openCameraIfReady, 2000);
         });
