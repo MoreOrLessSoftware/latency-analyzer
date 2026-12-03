@@ -22,10 +22,12 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.DocumentsContract;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.util.TypedValue;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
@@ -43,6 +45,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.json.JSONObject;
 
@@ -55,7 +58,9 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -68,6 +73,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity implements Recorder.Listener {
     private static final int CAMERA_REQUEST = 1;
+    private static final int FOLDER_REQUEST = 2;
     private static final int RED = 0xFFD03B3B;
     private static final int GREEN = 0xFF0CA30C;
     private static final int AMBER = 0xFFFAB219;
@@ -145,6 +151,24 @@ public class MainActivity extends Activity implements Recorder.Listener {
     private TextView resultText;
     private Button reportButton;
     private Button retryButton;
+    private LinearLayout currentResult;
+    private TextView runsText;
+    private Button olderButton;
+    private LinearLayout runList;
+    private LinearLayout selectionBar;
+    private TextView selectionText;
+
+    /** The saved runs listed on the Results tab, newest first, and their rows. */
+    private List<SavedResults.Run> runs = new ArrayList<>();
+    private final List<View> runRows = new ArrayList<>();
+    /** Counts loads, so a slow one doesn't replace a later one. */
+    private int runsGeneration;
+    /** The names of the runs chosen to delete; empty when not choosing. */
+    private final Set<String> selectedRuns = new LinkedHashSet<>();
+    /** The run chosen last, which Select older counts from. */
+    private String selectionAnchor;
+    /** Whether the uploader is busy with uploadName. */
+    private boolean uploading;
 
     // The last recording saved and not yet uploaded or discarded
     private String pendingName;
@@ -466,14 +490,18 @@ public class MainActivity extends Activity implements Recorder.Listener {
 
     private View buildResultsPage() {
         LinearLayout page = page();
+        // The latest upload, or how to get one while nothing is saved
+        currentResult = new LinearLayout(this);
+        currentResult.setOrientation(LinearLayout.VERTICAL);
+        page.addView(currentResult);
         resultTitle = status();
         resultTitle.setTypeface(Typeface.DEFAULT_BOLD);
         resultTitle.setText("No results yet");
         resultText = status();
         resultText.setText("Record, then choose Upload & analyze to see the results here.");
         resultText.setTextColor(MUTED);
-        page.addView(resultTitle);
-        page.addView(resultText);
+        currentResult.addView(resultTitle);
+        currentResult.addView(resultText);
 
         reportButton = new Button(this);
         reportButton.setText("Open report");
@@ -491,9 +519,67 @@ public class MainActivity extends Activity implements Recorder.Listener {
         retryButton.setOnClickListener(v -> startUpload(uploadName, uploadVideo, uploadTiming));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.topMargin = dp(12);
-        page.addView(reportButton, params);
-        page.addView(retryButton, new LinearLayout.LayoutParams(params));
-        return scroll(page);
+        currentResult.addView(reportButton, params);
+        currentResult.addView(retryButton, new LinearLayout.LayoutParams(params));
+
+        // Every run saved on the phone, newest first
+        TextView runsTitle = status();
+        runsTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        runsTitle.setText("Saved runs");
+        runsTitle.setPadding(0, dp(18), 0, 0);
+        page.addView(runsTitle);
+        runsText = status();
+        runsText.setTextColor(MUTED);
+        runsText.setTextSize(12);
+        runsText.setPadding(0, dp(2), 0, dp(4));
+        page.addView(runsText);
+        olderButton = new Button(this);
+        olderButton.setText("Show older runs");
+        olderButton.setOnClickListener(v -> pickRunsFolder());
+        olderButton.setVisibility(View.GONE);
+        page.addView(olderButton, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        runList = new LinearLayout(this);
+        runList.setOrientation(LinearLayout.VERTICAL);
+        page.addView(runList);
+
+        // Pinned below the list while choosing runs to delete
+        selectionBar = new LinearLayout(this);
+        selectionBar.setOrientation(LinearLayout.VERTICAL);
+        selectionBar.setBackgroundColor(0xFF1E1E1D);
+        selectionBar.setPadding(dp(16), dp(6), dp(16), dp(6));
+        selectionText = new TextView(this);
+        selectionText.setTextColor(Color.WHITE);
+        selectionText.setTextSize(13);
+        selectionBar.addView(selectionText);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        Button older = selectionButton("Select older");
+        older.setOnClickListener(v -> selectOlder());
+        Button delete = selectionButton("Delete");
+        delete.setBackgroundTintList(ColorStateList.valueOf(RED));
+        delete.setTextColor(Color.WHITE);
+        delete.setOnClickListener(v -> confirmDelete());
+        Button cancel = selectionButton("Cancel");
+        cancel.setOnClickListener(v -> clearSelection());
+        actions.addView(older, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 4));
+        actions.addView(delete, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3));
+        actions.addView(cancel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3));
+        selectionBar.addView(actions);
+        selectionBar.setVisibility(View.GONE);
+
+        LinearLayout results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        results.addView(scroll(page), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        results.addView(selectionBar);
+        return results;
+    }
+
+    private Button selectionButton(String text) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setTextSize(13);
+        button.setAllCaps(false);
+        return button;
     }
 
     private LinearLayout page() {
@@ -527,6 +613,11 @@ public class MainActivity extends Activity implements Recorder.Listener {
             closeCamera();
         }
         updateCameraPlaceholder();
+        if (recording) {
+            clearSelection();
+        } else {
+            loadRuns();
+        }
         recordingPage.setVisibility(recording ? View.VISIBLE : View.GONE);
         resultsPage.setVisibility(recording ? View.GONE : View.VISIBLE);
         styleTab(recordingTab, recording);
@@ -901,12 +992,14 @@ public class MainActivity extends Activity implements Recorder.Listener {
         uploadName = name;
         uploadVideo = video;
         uploadTiming = timing;
+        uploading = host != null;
         reportUrl = null;
         savedReport = null;
         reportButton.setVisibility(View.GONE);
         retryButton.setVisibility(View.GONE);
         resultTitle.setText(name);
         resultText.setTextColor(Color.WHITE);
+        currentResult.setVisibility(View.VISIBLE);
         showTab(false);
         if (host == null) {
             resultText.setText("No host found to upload to. Check that latency-test.exe is running, or type its address on the Recording tab.");
@@ -916,6 +1009,251 @@ public class MainActivity extends Activity implements Recorder.Listener {
         }
         resultText.setText("Uploading…");
         uploader.start(host, clockSync.getPort(), name, video, timing);
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // Saved runs
+
+    /** The Download/LatencyCam folder picked to reach files from an earlier install, or null. */
+    private Uri runsFolder() {
+        String saved = prefs.getString("runsFolder", null);
+        if (saved == null) {
+            return null;
+        }
+        Uri tree = Uri.parse(saved);
+        return SavedResults.canUse(getContentResolver(), tree) ? tree : null;
+    }
+
+    /** Ask for Download/LatencyCam once, to list and delete runs saved before the app was last installed. */
+    private void pickRunsFolder() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+            .putExtra(DocumentsContract.EXTRA_INITIAL_URI, SavedResults.FOLDER_DOCUMENT)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, FOLDER_REQUEST);
+        } catch (android.content.ActivityNotFoundException e) {
+            Toast.makeText(this, "This phone has no folder picker", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != FOLDER_REQUEST || resultCode != RESULT_OK || data == null || data.getData() == null) {
+            return;
+        }
+        Uri tree = data.getData();
+        if (!SavedResults.FOLDER_DOCUMENT_ID.equals(DocumentsContract.getTreeDocumentId(tree))) {
+            Toast.makeText(this, "Choose the " + SavedResults.FOLDER + " folder", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            getContentResolver().takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (SecurityException e) {
+            Toast.makeText(this, "Could not keep access to the folder", Toast.LENGTH_LONG).show();
+            return;
+        }
+        prefs.edit().putString("runsFolder", tree.toString()).apply();
+        loadRuns();
+    }
+
+    /** List the saved runs again, in the background. */
+    private void loadRuns() {
+        int generation = ++runsGeneration;
+        Uri folder = runsFolder();
+        olderButton.setVisibility(folder == null ? View.VISIBLE : View.GONE);
+        if (runs.isEmpty()) {
+            runsText.setText("Looking for saved runs…");
+        }
+        new Thread(() -> {
+            List<SavedResults.Run> found = SavedResults.load(getContentResolver(), folder);
+            ui.post(() -> {
+                if (generation == runsGeneration) {
+                    showRuns(found);
+                }
+            });
+        }, "runs").start();
+    }
+
+    private void showRuns(List<SavedResults.Run> found) {
+        // A recording still waiting for Upload or Discard, or being uploaded, isn't done with yet
+        runs = new ArrayList<>();
+        for (SavedResults.Run run : found) {
+            if (!run.name.equals(pendingName) && !(uploading && run.name.equals(uploadName))) {
+                runs.add(run);
+            }
+        }
+        long bytes = 0;
+        Set<String> names = new LinkedHashSet<>();
+        runList.removeAllViews();
+        runRows.clear();
+        for (SavedResults.Run run : runs) {
+            bytes += run.bytes;
+            names.add(run.name);
+            View row = runRow(run);
+            runRows.add(row);
+            runList.addView(row);
+        }
+        selectedRuns.retainAll(names);
+        if (!names.contains(selectionAnchor)) {
+            selectionAnchor = null;
+        }
+        runsText.setText(runs.isEmpty() ? "None on the phone." : String.format(Locale.US, "%d run%s, %s · long-press to delete",
+            runs.size(), runs.size() == 1 ? "" : "s", size(bytes)));
+        // With runs to browse, the hint for a first run only takes room
+        currentResult.setVisibility(uploadName != null || runs.isEmpty() ? View.VISIBLE : View.GONE);
+        updateSelection();
+    }
+
+    private View runRow(SavedResults.Run run) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(dp(4), dp(8), dp(4), dp(8));
+        TextView title = new TextView(this);
+        title.setText(run.testName.isEmpty() ? "No test name" : run.testName);
+        title.setTextColor(run.testName.isEmpty() ? MUTED : Color.WHITE);
+        title.setTextSize(15);
+        row.addView(title);
+        TextView detail = new TextView(this);
+        String when = new SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(run.date);
+        String what = run.headline != null ? run.headline : run.report != null ? "report" : "not analyzed";
+        detail.setText(when + " · " + what);
+        detail.setTextColor(run.report != null ? 0xFFC3C2B7 : AMBER);
+        detail.setTextSize(12);
+        row.addView(detail);
+        row.setOnClickListener(v -> {
+            if (!selectedRuns.isEmpty()) {
+                toggleSelected(run);
+            } else {
+                openRun(run);
+            }
+        });
+        row.setOnLongClickListener(v -> {
+            toggleSelected(run);
+            return true;
+        });
+        return row;
+    }
+
+    private void openRun(SavedResults.Run run) {
+        if (run.report != null) {
+            startActivity(new Intent(this, ReportActivity.class).setData(run.report));
+        } else if (run.video != null && run.timing != null) {
+            new AlertDialog.Builder(this)
+                .setTitle(run.name)
+                .setMessage("This run hasn't been analyzed. Upload it to the host and analyze it now?")
+                .setPositiveButton("Upload & analyze", (d, w) -> startUpload(run.name, run.video, run.timing))
+                .setNegativeButton("Cancel", null)
+                .show();
+        } else {
+            Toast.makeText(this, run.name + " has no report, and its recording isn't complete", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void toggleSelected(SavedResults.Run run) {
+        if (selectedRuns.remove(run.name)) {
+            if (run.name.equals(selectionAnchor)) {
+                selectionAnchor = null;
+            }
+        } else {
+            selectedRuns.add(run.name);
+            selectionAnchor = run.name;
+        }
+        updateSelection();
+    }
+
+    /** Add every run older than the one chosen last, or than the oldest chosen. */
+    private void selectOlder() {
+        int from = -1;
+        for (int i = 0; i < runs.size(); i++) {
+            String name = runs.get(i).name;
+            if (name.equals(selectionAnchor) || selectionAnchor == null && selectedRuns.contains(name)) {
+                from = i;
+            }
+        }
+        for (int i = from + 1; i < runs.size() && from >= 0; i++) {
+            selectedRuns.add(runs.get(i).name);
+        }
+        updateSelection();
+    }
+
+    private void clearSelection() {
+        selectedRuns.clear();
+        selectionAnchor = null;
+        updateSelection();
+    }
+
+    private List<SavedResults.Run> selectedRunList() {
+        List<SavedResults.Run> list = new ArrayList<>();
+        for (SavedResults.Run run : runs) {
+            if (selectedRuns.contains(run.name)) {
+                list.add(run);
+            }
+        }
+        return list;
+    }
+
+    private void updateSelection() {
+        long bytes = 0;
+        for (SavedResults.Run run : selectedRunList()) {
+            bytes += run.bytes;
+        }
+        selectionBar.setVisibility(selectedRuns.isEmpty() ? View.GONE : View.VISIBLE);
+        selectionText.setText(String.format(Locale.US, "%d selected, %s", selectedRuns.size(), size(bytes)));
+        for (int i = 0; i < runRows.size(); i++) {
+            View row = runRows.get(i);
+            if (selectedRuns.contains(runs.get(i).name)) {
+                row.setBackgroundColor(0x662A78D6);
+            } else {
+                TypedValue ripple = new TypedValue();
+                getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
+                row.setBackgroundResource(ripple.resourceId);
+            }
+        }
+    }
+
+    private void confirmDelete() {
+        List<SavedResults.Run> doomed = selectedRunList();
+        if (doomed.isEmpty()) {
+            return;
+        }
+        long bytes = 0;
+        for (SavedResults.Run run : doomed) {
+            bytes += run.bytes;
+        }
+        String what = doomed.size() == 1 ? doomed.get(0).name : doomed.size() + " runs";
+        new AlertDialog.Builder(this)
+            .setTitle("Delete " + what + "?")
+            .setMessage(String.format(Locale.US, "Their videos, timing files and reports are deleted from %s, freeing %s. This can't be undone.",
+                SavedResults.FOLDER, size(bytes)))
+            .setPositiveButton("Delete", (d, w) -> deleteRuns(doomed))
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    private void deleteRuns(List<SavedResults.Run> doomed) {
+        clearSelection();
+        runsText.setText("Deleting…");
+        for (SavedResults.Run run : doomed) {
+            // The latest upload's report is about to go
+            if (!uploading && run.name.equals(uploadName)) {
+                uploadName = null;
+                savedReport = null;
+            }
+        }
+        new Thread(() -> {
+            int failed = SavedResults.delete(getContentResolver(), doomed);
+            ui.post(() -> {
+                String done = doomed.size() == 1 ? "Deleted " + doomed.get(0).name : "Deleted " + doomed.size() + " runs";
+                Toast.makeText(this, failed == 0 ? done : done + ", but " + failed + " file" + (failed == 1 ? "" : "s") + " couldn't be deleted",
+                    Toast.LENGTH_LONG).show();
+                loadRuns();
+            });
+        }, "delete").start();
+    }
+
+    private static String size(long bytes) {
+        return bytes >= 1e9 ? String.format(Locale.US, "%.1f GB", bytes / 1e9) : String.format(Locale.US, "%.0f MB", bytes / 1e6);
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -1291,6 +1629,8 @@ public class MainActivity extends Activity implements Recorder.Listener {
                 reportUrl = url;
                 savedReport = report;
                 reportButton.setVisibility(View.VISIBLE);
+                uploading = false;
+                loadRuns();
             });
         }
 
@@ -1300,6 +1640,8 @@ public class MainActivity extends Activity implements Recorder.Listener {
                 resultText.setText(message);
                 resultText.setTextColor(AMBER);
                 retryButton.setVisibility(View.VISIBLE);
+                uploading = false;
+                loadRuns();
             });
         }
     };

@@ -87,11 +87,20 @@ final class Uploader {
                     listener.onProgress("Downloading the report…");
                     Uri report = null;
                     try {
-                        report = download(reportUrl, name + ".report.html", "text/html");
+                        report = download(reportUrl, name + SavedResults.REPORT, "text/html");
                     } catch (IOException e) {
                         listener.onProgress("Could not download the report: " + e.getMessage());
                     }
-                    listener.onDone(status.optJSONObject("summary"), report, reportUrl);
+                    JSONObject summary = status.optJSONObject("summary");
+                    if (report != null && summary != null) {
+                        // Beside the report, for its headline numbers in the list of saved results
+                        try {
+                            save(name + SavedResults.SUMMARY, "application/json", summary.toString().getBytes(StandardCharsets.UTF_8));
+                        } catch (IOException ignored) {
+                            // The report is saved; the list just shows no numbers for it
+                        }
+                    }
+                    listener.onDone(summary, report, reportUrl);
                 } else if ("failed".equals(state)) {
                     listener.onFailed("The analysis failed:\n" + status.optString("output").trim());
                 } else {
@@ -186,35 +195,46 @@ final class Uploader {
             if (code != 200) {
                 throw new IOException("the host answered " + code);
             }
-            ContentValues values = new ContentValues();
-            values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
-            values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
-            values.put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/LatencyCam");
-            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
-            Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-            if (uri == null) {
-                throw new IOException("could not create " + fileName);
+            try (InputStream in = connection.getInputStream()) {
+                return save(fileName, mime, in);
             }
-            try (InputStream in = connection.getInputStream(); OutputStream out = resolver.openOutputStream(uri)) {
-                if (out == null) {
-                    throw new IOException("could not write " + fileName);
-                }
-                byte[] buffer = new byte[CHUNK];
-                int read;
-                while ((read = in.read(buffer)) > 0) {
-                    out.write(buffer, 0, read);
-                }
-            } catch (IOException e) {
-                resolver.delete(uri, null, null);
-                throw e;
-            }
-            ContentValues done = new ContentValues();
-            done.put(MediaStore.MediaColumns.IS_PENDING, 0);
-            resolver.update(uri, done, null, null);
-            return uri;
         } finally {
             connection.disconnect();
         }
+    }
+
+    private Uri save(String fileName, String mime, byte[] data) throws IOException {
+        return save(fileName, mime, new java.io.ByteArrayInputStream(data));
+    }
+
+    /** Save a file into Download/LatencyCam, so it only appears once it is whole. */
+    private Uri save(String fileName, String mime, InputStream in) throws IOException {
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, SavedResults.FOLDER);
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        if (uri == null) {
+            throw new IOException("could not create " + fileName);
+        }
+        try (OutputStream out = resolver.openOutputStream(uri)) {
+            if (out == null) {
+                throw new IOException("could not write " + fileName);
+            }
+            byte[] buffer = new byte[CHUNK];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
+            }
+        } catch (IOException e) {
+            resolver.delete(uri, null, null);
+            throw e;
+        }
+        ContentValues done = new ContentValues();
+        done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+        resolver.update(uri, done, null, null);
+        return uri;
     }
 
     private static String readBody(HttpURLConnection connection) throws IOException {
