@@ -302,6 +302,33 @@ class TracesTest(unittest.TestCase):
         self.assertAlmostEqual(stages["network: last sent -> last packet"]["median"], 11.0 - 6.41 - 4.12, places=2)
         self.assertEqual(stages["network: last sent -> last packet"]["source"], "Sunshine + Moonlight")
 
+    def test_works_out_capture_to_present_from_the_shared_format(self):
+        # The frame timing format has no capture_to_present_us: it comes from the present less the synced capture
+        frames, sunshine, moonlight = make_run()
+        for s, m in zip(sunshine, moonlight):
+            del m["capture_to_present_us"]
+            m["capture_local_us"] = f"{float(s['present_us']) + CLIENT_OFFSET_US:.0f}"
+        # Before the clock sync settled: no capture time, so no capture to present for that frame
+        moonlight[0]["capture_local_us"] = "0"
+        pipeline = traces.analyse(traces.join(frames, START_US, sunshine, moonlight), len(frames), "s", "m")
+        stages = {s.label: s.stats() for s in pipeline.stages}
+        self.assertAlmostEqual(stages[traces.CAPTURE_TO_CLIENT_PRESENT]["median"], 11.0, places=2)
+        self.assertEqual(stages[traces.CAPTURE_TO_CLIENT_PRESENT]["n"], 39)
+        self.assertAlmostEqual(stages["client present -> photon, to white"]["median"], 19.3 - 11.0, places=2)
+        self.assertAlmostEqual(stages["capture -> first packet"]["median"], 11.0 - 9.54, places=2)
+
+    def test_notes_what_an_android_clients_present_means(self):
+        frames, sunshine, moonlight = make_run()
+        with tempfile.TemporaryDirectory() as d:
+            write_csv(Path(d) / "host-frames.csv", sunshine)
+            android = Path(d) / "client-pacing.csv"
+            write_csv(android, moonlight, comment="# moonlight frame timing v1\n# moonlight-android Vulkan renderer.\n")
+            pipeline = traces.build(frames, START_US, [Path(d) / "host-frames.csv"], [android])
+            self.assertEqual(len(pipeline.notes), 1)
+            self.assertIn("moonlight-android", pipeline.notes[0])
+            write_csv(android, moonlight, comment="# moonlight frame timing v1\n")
+            self.assertEqual(traces.build(frames, START_US, [Path(d) / "host-frames.csv"], [android]).notes, [])
+
     def test_leaves_the_network_out_without_clock_sync(self):
         frames, sunshine, moonlight = make_run()
         for m in moonlight:

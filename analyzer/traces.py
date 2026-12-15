@@ -77,6 +77,31 @@ def read_rows(path):
     return rows
 
 
+def header(path):
+    """A CSV's comment lines before its column names, without the '#'."""
+    lines = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if not line.startswith("#"):
+                    break
+                lines.append(line[1:].strip())
+    except OSError:
+        pass
+    return lines
+
+
+def client_notes(path):
+    """What a reader of the report needs to know about the client trace, from its header."""
+    text = " ".join(header(path))
+    if "moonlight-android" in text:
+        return ["The client trace is moonlight-android's. Its present is when the frame reached the screen where the "
+                "device reports display timing, or the scan it was drawn for with a front buffer, not when Moonlight "
+                "handed it to the compositor as moonlight-qt's is: so its client present -> photon is mostly the "
+                "panel's own response, and doesn't compare with a moonlight-qt run's."]
+    return []
+
+
 def session_id(folder):
     """The ID of the Sunshine session trace in a folder, from its session.json, or None."""
     try:
@@ -265,7 +290,14 @@ def analyse(joined, camera_frames, sunshine_file, moonlight_file):
 
     def capture_to_present(j):
         """Moonlight's capture to present for a frame, in ms, from its clock sync; None where it has none."""
-        value = number(j["moonlight"], "capture_to_present_us") if j["moonlight"] is not None else None
+        if j["moonlight"] is None:
+            return None
+        value = number(j["moonlight"], "capture_to_present_us")
+        if value is None:
+            # The shared frame timing format leaves this column out: it is the present less the capture on the
+            # client's clock, where the clock sync placed one (0 where it hadn't)
+            capture, present = number(j["moonlight"], "capture_local_us"), number(j["moonlight"], "present_us")
+            value = None if not capture or not present else present - capture
         return None if value is None or value <= 0 else value / 1000
 
     def first_packet_to_present(j):
@@ -396,6 +428,8 @@ def build(frame_rows, start_us, sunshine_paths, moonlight_paths, session=None):
                 best = (joined, s_path, m_path)
     joined, s_path, m_path = best
     pipeline = analyse(joined, len(frame_rows), s_path.name if s_path else None, m_path.name if m_path else None)
+    if m_path is not None and joined:
+        pipeline.notes += client_notes(m_path)
     folder = session if session is not None else next((p.parent for p in (s_path, m_path) if p is not None and p.name in (SESSION_HOST_FRAMES, SESSION_CLIENT_PACING)), None)
     pipeline.session_trace = session_id(folder) if folder is not None else None
     return pipeline
